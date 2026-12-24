@@ -1,0 +1,108 @@
+name: ios
+
+on:
+  push:
+    branches: [main, ci-ios]
+    paths: ["ios/**", "protocol/**", ".github/workflows/ios.yml"]
+  pull_request:
+    paths: ["ios/**", "protocol/**", ".github/workflows/ios.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Select Xcode 27.1
+        run: |
+          ls -d /Applications/Xcode*.app
+          app=$(ls -d /Applications/Xcode_27.1*.app | head -1)
+          echo "DEVELOPER_DIR=$app/Contents/Developer" >> "$GITHUB_ENV"
+
+      - name: Test WaypostKit
+        working-directory: ios/WaypostKit
+        run: swift test
+
+      - name: Install XcodeGen
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" \
+            | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
+
+      # Signed ad hoc, because the Keychain refuses an app without a signature.
+      - name: Unit and screenshot tests
+        run: |
+          # iOS 27.1 only has the iPhone Duo, so the phone is picked from another 27 runtime.
+          device=$(xcrun simctl list devices available -j | jq -r '
+            [.devices | to_entries[] | select(.key | test("iOS-27-[02]$"))] | sort_by(.key)
+            | [.[].value[] | select(.name == "iPhone 17")] | last | .udid')
+          echo "simulator $device"
+          xcrun simctl bootstatus "$device" -b
+          mkdir -p out
+          xcodebuild test -project Waypost.xcodeproj -scheme Waypost \
+            -destination "id=$device" -derivedDataPath build/sim \
+            -resultBundlePath out/tests.xcresult -parallel-testing-enabled NO \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO
+
+      - name: Export the screenshots
+        if: always()
+        run: |
+          [ -d out/tests.xcresult ] || exit 0
+          mkdir -p out/screenshots
+          xcrun xcresulttool export attachments --path out/tests.xcresult --output-path out/attachments
+          jq -r '.[].attachments[] | [.exportedFileName, .suggestedHumanReadableName] | @tsv' \
+            out/attachments/manifest.json |
+          while IFS=$'\t' read -r file name; do
+            case "$name" in
+              shot-*) cp "out/attachments/$file" "out/screenshots/${name%%_*}.png" ;;
+            esac
+          done
+          ls -l out/screenshots
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots
+          path: ios/out/screenshots/*.png
+
+      # A failed UI test leaves a screen recording, and a hang report if the app stopped
+      # responding. They are the only way to see what happened.
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: failure-attachments
+          path: ios/out/attachments
+
+      - name: Build for device without signing
+        run: |
+          xcodebuild build -project Waypost.xcodeproj -scheme Waypost \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build/device \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+
+      - name: Package the IPA
+        run: |
+          mkdir -p out/Payload
+          cp -R build/device/Build/Products/Release-iphoneos/Waypost.app out/Payload/
+          (cd out && zip -qry Waypost-unsigned.ipa Payload)
+          unzip -l out/Waypost-unsigned.ipa
+          if unzip -Z1 out/Waypost-unsigned.ipa | grep -E '/samples/|stream\.txt|event-[a-z-]+\.json'; then
+            echo "The release build contains the test data"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Waypost-unsigned
+          path: ios/out/Waypost-unsigned.ipa
+          if-no-files-found: error

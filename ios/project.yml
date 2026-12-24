@@ -1,0 +1,73 @@
+name: Waypost
+options:
+  bundleIdPrefix: io.github.0blueyan0
+  deploymentTarget:
+    iOS: "18.0"
+  developmentLanguage: en
+packages:
+  WaypostKit:
+    path: WaypostKit
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+    SWIFT_EMIT_LOC_STRINGS: "YES"
+targets:
+  Waypost:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      # Test data for `-sample` and the unit tests. Release builds exclude it below.
+      - path: ../protocol/samples
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: WaypostKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.0blueyan0.waypost
+      configs:
+        Release:
+          EXCLUDED_SOURCE_FILE_NAMES: samples
+    info:
+      path: build/Info.plist
+      properties:
+        CFBundleDisplayName: Waypost
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleLocalizations: [en, zh-Hant]
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSCameraUsageDescription: Scans the pairing QR code.
+        CFBundleURLTypes:
+          - CFBundleURLName: io.github.0blueyan0.waypost
+            CFBundleURLSchemes: [waypost]
+  WaypostTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [AppTests]
+    dependencies:
+      - target: Waypost
+      - package: WaypostKit
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "YES"
+  WaypostUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: Waypost
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "YES"
+schemes:
+  Waypost:
+    build:
+      targets:
+        Waypost: all
+    test:
+      targets: [WaypostTests, WaypostUITests]
