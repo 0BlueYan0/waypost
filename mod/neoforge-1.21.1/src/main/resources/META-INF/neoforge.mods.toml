@@ -1,0 +1,26 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="MIT"
+
+[[mods]]
+modId="waypost"
+version="${version}"
+displayName="Waypost"
+displayURL="https://github.com/0BlueYan0/waypost"
+description='''
+See what happens on the server from your phone, and chat back. Players do not need to install it.
+'''
+
+[[dependencies.waypost]]
+modId="neoforge"
+type="required"
+versionRange="[${neo},)"
+ordering="NONE"
+side="SERVER"
+
+[[dependencies.waypost]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1]"
+ordering="NONE"
+side="SERVER"

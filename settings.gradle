@@ -13,3 +13,5 @@ rootProject.name = 'waypost'
 
 include 'common'
 project(':common').projectDir = file('mod/common')
+include 'neoforge-1.21.1'
+project(':neoforge-1.21.1').projectDir = file('mod/neoforge-1.21.1')

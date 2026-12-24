@@ -1,0 +1,8 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="MIT"
+
+[[mods]]
+modId="waypostprobe"
+version="1"
+displayName="Waypost end to end probe"

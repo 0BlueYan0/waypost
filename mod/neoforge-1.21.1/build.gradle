@@ -1,0 +1,78 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.151'
+}
+
+group = 'io.github.blueyan0.waypost'
+version = mod_version
+base.archivesName = 'waypost-neoforge-1.21.1'
+
+repositories {
+    mavenCentral()
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(21)
+}
+
+sourceSets {
+    // A mod that only the end to end test loads. It is in no other jar.
+    probe
+}
+
+neoForge {
+    version = neo_version_1_21_1
+    addModdingDependenciesTo(sourceSets.probe)
+}
+
+tasks.register('probeJar', Jar) {
+    from sourceSets.probe.output
+    archiveBaseName = 'waypost-e2e-probe'
+    destinationDirectory = layout.buildDirectory.dir('e2e')
+}
+
+// So that a build notices when the probe no longer compiles.
+tasks.named('check') {
+    dependsOn 'compileProbeJava'
+}
+
+dependencies {
+    implementation project(':common')
+    // Nested in the jar, so that the loader picks one copy if another mod ships it too.
+    jarJar(implementation('io.nayuki:qrcodegen')) {
+        version {
+            strictly '[1.8.0,2.0.0)'
+            prefer '1.8.0'
+        }
+    }
+
+    testImplementation 'org.slf4j:slf4j-simple:2.0.9'
+    testImplementation platform('org.junit:junit-bom:6.1.3')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+// The shared code goes into the mod itself. Minecraft already has Gson and slf4j.
+evaluationDependsOn(':common')
+tasks.named('jar') {
+    from project(':common').sourceSets.main.output
+    from(rootProject.file('LICENSE'))
+}
+
+tasks.named('processResources') {
+    def properties = [version: mod_version, neo: neo_version_1_21_1]
+    inputs.properties(properties)
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand(properties)
+    }
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+    def sources = file('src/main/java')
+    systemProperty 'waypost.neoforge.sources', sources.path
+}
