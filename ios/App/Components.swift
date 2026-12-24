@@ -1,4 +1,5 @@
 import Foundation
+import WaypostKit
 
 enum BadgeText {
     static func of(_ count: Int) -> String { count > 99 ? "99+" : String(count) }
@@ -16,9 +17,137 @@ struct PillSize: Equatable, Sendable {
         spacing: 8, minHeight: 36, vertical: 8, leading: 12, trailing: 12, corner: 18, icon: 20)
 }
 
+extension Player {
+    /// Stands for a typed name that is not known to be anyone, so that it can have an avatar. The
+    /// color follows the bytes of the name the way a real one follows the bytes of its UUID.
+    static func standIn(named name: String) -> Player {
+        let sum = UInt8(truncatingIfNeeded: name.utf8.reduce(0) { $0 &+ Int($1) })
+        let id = UUID(uuid: (sum, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1))
+        // `Player` can only be decoded outside its package.
+        let data = try! JSONEncoder().encode(["uuid": id.uuidString, "name": name])
+        return try! JSONDecoder().decode(Player.self, from: data)
+    }
+}
+
+/// Where the design's `flex-wrap` rows put their items: a new line only when the next one does not
+/// fit in this one.
+enum Wrap {
+    enum Placement {
+        /// Each line in the middle, as in the capsules.
+        case centered
+        /// Lines start at the left.
+        case leading
+        /// Lines start at the left and the last item, the time, goes to the right edge.
+        case lastTrailing
+    }
+
+    struct Item {
+        let size: CGSize
+        /// From its top to the baseline of its first line of text, to share it with the others of
+        /// its line. Without one the item is centered in the line.
+        var baseline: CGFloat?
+    }
+
+    static func arrange(
+        _ items: [Item], width: CGFloat, spacing: CGFloat, lineSpacing: CGFloat = 0, placement: Placement
+    ) -> (frames: [CGRect], size: CGSize) {
+        var lines: [(indices: [Int], width: CGFloat)] = []
+        for (index, item) in items.enumerated() {
+            // Half a point to spare, for sums that do not come out the same twice.
+            if let last = lines.last, last.width + spacing + item.size.width <= width + 0.5 {
+                lines[lines.count - 1].indices.append(index)
+                lines[lines.count - 1].width += spacing + item.size.width
+            } else {
+                lines.append(([index], item.size.width))
+            }
+        }
+        // A name row needs the whole width for its time; a capsule only once it has wrapped.
+        let whole = width.isFinite && (placement == .lastTrailing || lines.count > 1)
+        let total = whole ? width : lines.map(\.width).max() ?? 0
+        var frames = Array(repeating: CGRect.zero, count: items.count)
+        var top: CGFloat = 0
+        for (number, line) in lines.enumerated() {
+            if number > 0 { top += lineSpacing }
+            let ascent = line.indices.compactMap { items[$0].baseline }.max() ?? 0
+            let height =
+                line.indices.map { index -> CGFloat in
+                    let item = items[index]
+                    return item.size.height + (item.baseline.map { ascent - $0 } ?? 0)
+                }.max() ?? 0
+            var x = placement == .centered ? (total - line.width) / 2 : 0
+            for index in line.indices {
+                let item = items[index]
+                if placement == .lastTrailing && index == items.count - 1 { x = total - item.size.width }
+                let y = item.baseline.map { ascent - $0 } ?? (height - item.size.height) / 2
+                frames[index] = CGRect(x: x, y: top + y, width: item.size.width, height: item.size.height)
+                x += item.size.width + spacing
+            }
+            top += height
+        }
+        return (frames, CGSize(width: total, height: top))
+    }
+}
+
+/// Where a list is scrolled to, in points from the top of its content.
+struct ScrollPlace: Equatable {
+    let content: CGFloat
+    /// The height of the view.
+    let visible: CGFloat
+    let top: CGFloat
+    let bottom: CGFloat
+
+    /// Close enough to the end to count as reading there.
+    var atBottom: Bool { bottom >= content - 40 }
+    var nearTop: Bool { top <= 100 }
+}
+
+/// Keeps a list at its end while the reader is there.
+struct BottomFollow: Equatable {
+    /// Whether the reader is at the end, and so wants to see what arrives.
+    private(set) var follows = true
+    /// A finger is on the list, or it still glides from one.
+    private(set) var held = false
+    /// Set when the end moved away under a finger from a reader who was there: the top of the view
+    /// with the old end at its bottom edge. Letting go at or below it is not scrolling up.
+    private var oldEnd: CGFloat?
+
+    var stays: Bool { follows && !held }
+
+    /// True when the list has to jump to its end again.
+    mutating func changed(from old: ScrollPlace, to new: ScrollPlace) -> Bool {
+        if old.content == new.content && old.visible == new.visible {
+            // Only the position moved: the reader did that, or a jump of ours.
+            follows = new.atBottom
+            // Back at the end by their own hand: there is nothing left to make up for.
+            if new.bottom >= new.content - 0.5 { oldEnd = nil }
+            return false
+        }
+        if held && old.atBottom && (new.content > old.content || new.visible < old.visible) {
+            oldEnd = max(0, old.content - old.visible)
+        }
+        // Rows, the keyboard or the field moved the end, not the reader.
+        return stays && new.bottom < new.content - 0.5
+    }
+
+    mutating func hold() {
+        held = true
+        follows = false
+    }
+
+    /// The list came to rest. Where that is says nothing unless the reader moved it. True when the
+    /// list has to jump to an end that moved away while it was held.
+    mutating func release(at place: ScrollPlace) -> Bool {
+        guard held else { return false }
+        held = false
+        let stayed = oldEnd.map { place.top >= $0 - 40 } ?? false
+        oldEnd = nil
+        follows = stayed || place.atBottom
+        return stayed
+    }
+}
+
 #if canImport(SwiftUI)
 import SwiftUI
-import WaypostKit
 
 /// The square-ish head of a player. It says nothing to VoiceOver: whatever shows it names the person.
 struct AvatarView: View {
@@ -170,6 +299,79 @@ struct ErrorNotice: View {
     }
 }
 
+/// `Wrap` as a layout. An item too wide even on a line of its own is asked to wrap its text.
+struct WrapLayout: Layout {
+    var placement: Wrap.Placement
+    var spacing: CGFloat = 6
+    var lineSpacing: CGFloat = 0
+    /// Lines texts of different sizes up, instead of centering them.
+    var onBaseline = false
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(subviews, width: proposal.width ?? .infinity).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (subview, frame) in zip(subviews, arrange(subviews, width: bounds.width).frames) {
+            subview.place(
+                at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    private func arrange(_ subviews: Subviews, width: CGFloat) -> (frames: [CGRect], size: CGSize) {
+        let items = subviews.map { subview in
+            let fits = subview.sizeThatFits(.unspecified).width <= width
+            let size = subview.dimensions(in: fits ? .unspecified : ProposedViewSize(width: width, height: nil))
+            return Wrap.Item(
+                size: CGSize(width: size.width, height: size.height),
+                baseline: onBaseline ? size[VerticalAlignment.firstTextBaseline] : nil)
+        }
+        return Wrap.arrange(
+            items, width: width, spacing: spacing, lineSpacing: lineSpacing, placement: placement)
+    }
+}
+
+/// `.plain` dims a disabled button, and the design draws its own disabled colors. A press still
+/// shows.
+struct SteadyButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? 0.7 : 1)
+    }
+}
+
+extension ButtonStyle where Self == SteadyButtonStyle {
+    static var steady: SteadyButtonStyle { SteadyButtonStyle() }
+}
+
+extension ScrollPlace {
+    init(_ geometry: ScrollGeometry) {
+        self.init(
+            content: geometry.contentSize.height, visible: geometry.containerSize.height,
+            top: geometry.visibleRect.minY, bottom: geometry.visibleRect.maxY)
+    }
+}
+
+extension View {
+    /// Keeps a list at its end while the reader is there: `jump` is called when rows, the keyboard
+    /// or the field move that end. `settled` is called each time a scroll comes to rest.
+    func followsBottom(
+        _ follow: Binding<BottomFollow>, jump: @escaping () -> Void,
+        settled: @escaping (ScrollPlace) -> Void = { _ in }
+    ) -> some View {
+        onScrollGeometryChange(for: ScrollPlace.self, of: { ScrollPlace($0) }) { old, new in
+            if follow.wrappedValue.changed(from: old, to: new) { jump() }
+        }
+        .onScrollPhaseChange { _, phase, context in
+            if phase == .interacting { follow.wrappedValue.hold() }
+            guard phase == .idle else { return }
+            let place = ScrollPlace(context.geometry)
+            if follow.wrappedValue.release(at: place) { jump() }
+            settled(place)
+        }
+    }
+}
+
 /// The big capsule button. Disabled it turns gray; while it counts down the text stays readable.
 struct PrimaryButton<Label: View>: View {
     var waiting = false
@@ -196,7 +398,7 @@ struct PrimaryButton<Label: View>: View {
                 .background((filled ? palette.accent : palette.chrome).color, in: Capsule())
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.steady)
     }
 }
 
@@ -222,7 +424,7 @@ struct CircleButton: View {
                 .frame(minWidth: Metrics.minTap, minHeight: Metrics.minTap)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.steady)
         .accessibilityLabel(title)
     }
 }
@@ -277,7 +479,7 @@ struct MenuRow<Leading: View>: View {
             .foregroundStyle(color ?? palette.ink)
             .contentShape(RoundedRectangle(cornerRadius: Metrics.menuRow))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.steady)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

@@ -388,4 +388,76 @@ final class DrawingTests: XCTestCase {
             XCTAssertNotNil(languages?["en"], key)
         }
     }
+
+    // MARK: - The wrapping rows of the feed
+
+    private func item(_ width: CGFloat, _ height: CGFloat = 20, baseline: CGFloat? = nil) -> Wrap.Item {
+        Wrap.Item(size: CGSize(width: width, height: height), baseline: baseline)
+    }
+
+    func testWhatFitsStaysOnOneLineAndTheRowHugsIt() {
+        let row = Wrap.arrange([item(30, 24), item(60), item(40)], width: 300, spacing: 6, placement: .centered)
+        XCTAssertEqual(row.size, CGSize(width: 142, height: 24))
+        XCTAssertEqual(row.frames.map(\.minX), [0, 36, 102])
+        XCTAssertEqual(row.frames.map(\.minY), [0, 2, 2])
+    }
+
+    /// Like the design, a row that wraps takes the whole width and centers each line in it.
+    func testOnlyWhatDoesNotFitMovesToTheNextLine() {
+        let row = Wrap.arrange([item(30, 24), item(80), item(40)], width: 120, spacing: 6, placement: .centered)
+        XCTAssertEqual(row.size, CGSize(width: 120, height: 44))
+        XCTAssertEqual(row.frames.map(\.minX), [2, 38, 40])
+        XCTAssertEqual(row.frames.map(\.minY), [0, 2, 24])
+    }
+
+    func testAnExactFitDoesNotWrap() {
+        let row = Wrap.arrange([item(100), item(40)], width: 146, spacing: 6, placement: .centered)
+        XCTAssertEqual(row.size, CGSize(width: 146, height: 20))
+    }
+
+    func testTheTimeOfANameRowStaysAtTheRight() {
+        let items = [item(40), item(80), item(50)]
+        let one = Wrap.arrange(items, width: 300, spacing: 6, placement: .lastTrailing)
+        XCTAssertEqual(one.size, CGSize(width: 300, height: 20))
+        XCTAssertEqual(one.frames.map(\.minX), [0, 46, 250])
+        let two = Wrap.arrange(items, width: 150, spacing: 6, placement: .lastTrailing)
+        XCTAssertEqual(two.size, CGSize(width: 150, height: 40))
+        XCTAssertEqual(two.frames.map(\.minX), [0, 46, 100])
+        XCTAssertEqual(two.frames.map(\.minY), [0, 0, 20])
+    }
+
+    func testTheTextsOfANameRowShareABaseline() {
+        let row = Wrap.arrange(
+            [item(40, 20, baseline: 15), item(40, 16, baseline: 12)],
+            width: 300, spacing: 6, placement: .lastTrailing)
+        XCTAssertEqual(row.size.height, 20)
+        XCTAssertEqual(row.frames.map(\.minY), [0, 3])
+    }
+
+    func testWithoutAWidthNothingWrapsOrIsPushedAway() {
+        let row = Wrap.arrange([item(40), item(50)], width: .infinity, spacing: 6, placement: .lastTrailing)
+        XCTAssertEqual(row.size, CGSize(width: 96, height: 20))
+        XCTAssertEqual(row.frames.map(\.minX), [0, 46])
+    }
+
+    /// The private card without a time: nothing is pushed to the right.
+    func testAWrappingRowCanStartEveryLineAtTheLeft() {
+        let row = Wrap.arrange([item(100), item(40), item(60)], width: 150, spacing: 6, placement: .leading)
+        XCTAssertEqual(row.size, CGSize(width: 150, height: 40))
+        XCTAssertEqual(row.frames.map(\.minX), [0, 106, 0])
+        XCTAssertEqual(row.frames.map(\.minY), [0, 0, 20])
+    }
+
+    /// The private card keeps its gap between the lines too.
+    func testLinesCanBeSpacedApart() {
+        let row = Wrap.arrange(
+            [item(100), item(60)], width: 150, spacing: 6, lineSpacing: 7, placement: .leading)
+        XCTAssertEqual(row.size, CGSize(width: 150, height: 47))
+        XCTAssertEqual(row.frames.map(\.minY), [0, 27])
+    }
+
+    func testWithoutBaselinesTheItemsOfALineAreCentered() {
+        let row = Wrap.arrange([item(20, 20), item(40, 16)], width: 100, spacing: 6, placement: .lastTrailing)
+        XCTAssertEqual(row.frames.map(\.minY), [0, 2])
+    }
 }

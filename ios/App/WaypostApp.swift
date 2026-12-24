@@ -48,13 +48,17 @@ private struct RootView: View {
 
     var body: some View {
         if let model = store.model {
-            ActivityView(store: store, model: model)
+            MainView(store: store, model: model)
                 // A new model is another server or pairing: nothing on screen carries over.
                 .id(ObjectIdentifier(model))
-                .sheet(item: $store.pairing) { prefill in
+                .schemePalette()
+                // Joining is a page of its own. Closing it clears `pairing`.
+                .fullScreenCover(item: $store.pairing) { prefill in
                     NavigationStack {
                         PairView(store: store, prefill: prefill, cancellable: true)
                     }
+                    // Another pairing link while this is up starts a new form.
+                    .id(prefill.id)
                 }
         } else {
             NavigationStack {

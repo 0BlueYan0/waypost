@@ -689,7 +689,7 @@ final class TimelineModel {
 
     /// What the server does to a text, see `clean` in the mod: no `§`, line breaks or control
     /// characters.
-    private static func cleaned(_ text: String) -> [Unicode.Scalar] {
+    nonisolated static func cleaned(_ text: String) -> [Unicode.Scalar] {
         text.unicodeScalars.filter {
             switch $0.value {
             case 0..<0x20, 0x7F...0x9F, 0xA7, 0x2028, 0x2029: false
@@ -703,7 +703,8 @@ final class TimelineModel {
     func edit(_ id: UUID, in place: DraftKey) -> DraftKey? {
         // While it is on its way, taking it back could get it sent twice.
         guard !sending, let index = outbox.failed.firstIndex(where: { $0.id == id }) else { return nil }
-        let message = outbox.failed.remove(at: index).message
+        let failed = outbox.failed.remove(at: index)
+        let (message, failure) = (failed.message, failed.failure)
         switch message {
         case .chat(let text):
             outbox.setDraft(text, for: .feed)
@@ -712,6 +713,11 @@ final class TimelineModel {
             if place == .feed {
                 outbox.setDraft("/msg \(to) \(text)", for: .feed)
                 return .feed
+            }
+            // Turned down by a conversation: the player is there, so it is corrected in place.
+            if case .chat = place, failure == .rejected {
+                outbox.setDraft(text, for: place)
+                return place
             }
             outbox.newRecipient = to
             outbox.setDraft(text, for: .newMessage)

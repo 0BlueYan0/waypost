@@ -3,41 +3,111 @@ import WaypostKit
 
 /// The timeline screen. Named so, because SwiftUI already has a `TimelineView`.
 struct ActivityView: View {
-    let store: ServerStore
     @Bindable var model: TimelineModel
+    /// Counts up each time the field should get the keyboard.
+    let composeRequest: Int
+    let openMenu: (OpenMenu) -> Void
+    let pick: (Player) -> Void
+    let showPlayers: () -> Void
+    let newMessage: () -> Void
 
-    /// Whether the reader is at the bottom, and so wants to see what arrives. Rows being added
-    /// does not change it, only scrolling does.
-    @State private var follows = true
+    @Environment(\.palette) private var palette
+
+    @State private var follow = BottomFollow()
     @State private var moving = false
     @State private var onScreen: Set<TimelineRow.ID> = []
-    @State private var showingPlayers = false
-    @State private var confirmingRemoval = false
     @FocusState private var composing: Bool
 
     private static let bottom = "bottom"
 
     private var rows: [TimelineRow] { model.rows(calendar: .current) }
 
+    /// The messages that did not get through, which stay below everything.
+    private var failed: [FailedMessage] {
+        model.outbox.failed.filter {
+            if case .msg = $0.message { model.filter.shows(.msg) } else { model.filter.shows(.chat) }
+        }
+    }
+
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            header
             list
-                .safeAreaInset(edge: .top, spacing: 0) { banner }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    ComposeBar(model: model, focused: $composing)
-                }
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { toolbar }
+            compose
         }
-        .onAppear { model.screen = .feed }
-        .sheet(isPresented: $showingPlayers) {
-            PlayersSheet(players: model.online, me: model.server.player, pick: pick)
-        }
-        .alert("Remove \(model.server.name)?", isPresented: $confirmingRemoval) {
-            Button("Remove", role: .destructive) {
-                Task { await store.remove(model.server.id) }
+        .onChange(of: composeRequest) {
+            Task {
+                // A sheet that is still closing would take the keyboard back.
+                try? await Task.sleep(for: .milliseconds(400))
+                composing = true
             }
-            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private var compose: some View {
+        ComposeBar(
+            model: model, key: .feed, message: OutgoingMessage.parse(model.draft),
+            isPrivate: ComposeRules.isPrivate(model.draft), placeholder: Text("Send a message"),
+            identifier: "compose", focused: $composing
+        ) {
+            Task { await model.send() }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: Metrics.small) {
+            status
+            Spacer(minLength: 0)
+            ServerButton(name: model.server.name) { openMenu(.server) }
+            Spacer(minLength: 0)
+            CircleButton(
+                icon: .filter, title: Text("Filter"),
+                fill: model.filter == .all ? palette.chrome : palette.ink,
+                ink: model.filter == .all ? palette.ink : palette.ground
+            ) {
+                openMenu(.filter)
+            }
+        }
+        .padding(.horizontal, Metrics.edge)
+        .padding(.bottom, Metrics.small)
+        .background(palette.ground.color)
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+    }
+
+    @ViewBuilder private var status: some View {
+        switch model.link {
+        case .online:
+            Button(action: showPlayers) {
+                HStack(spacing: 6) {
+                    if model.online.isEmpty {
+                        IconView(.people, size: 26, weight: 2).foregroundStyle(palette.muted)
+                    } else {
+                        HStack(spacing: -10) {
+                            ForEach(model.online.prefix(3), id: \.uuid) { player in
+                                AvatarView(player, me: model.server.player, size: 32)
+                                    .padding(2.5)
+                                    .background(palette.ground.color, in: RoundedRectangle(cornerRadius: 15))
+                            }
+                        }
+                    }
+                    Text(verbatim: "\(model.online.count)")
+                        .font(.system(.body, design: .rounded, weight: .bold))
+                }
+                .frame(minWidth: Metrics.field, minHeight: Metrics.field)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.steady)
+            .accessibilityLabel("Online \(model.online.count)")
+        case .connecting:
+            Spinner()
+                .frame(width: Metrics.field, height: Metrics.field)
+                .accessibilityElement()
+                .accessibilityHidden(false)
+                .accessibilityLabel("Connecting")
+        case .offline:
+            PillLabel(.offline, Text("Offline"), style: .headerOnChrome)
+        case .needsPairing, .notAllowed:
+            EmptyView()
         }
     }
 
@@ -48,64 +118,95 @@ struct ActivityView: View {
             ScrollView {
                 // Not lazy: a lazy stack only estimates heights, so jumping to the bottom landed
                 // short of it. `shown` keeps the number of rows small.
-                VStack(alignment: .leading, spacing: 6) {
-                    if model.hasOlder {
-                        earlier(proxy)
-                    }
-                    ForEach(rows) { row in
-                        switch row.kind {
-                        case .day(let date): DayRow(date: date)
-                        case .new: NewRow()
-                        case .event(let event):
-                            EventRow(event: event, me: model.server.player, players: players, pick: pick)
+                VStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: Metrics.edge) {
+                        if model.hasOlder {
+                            earlier(proxy)
                         }
+                        ForEach(rows) { row in
+                            switch row.kind {
+                            case .day(let date): DayRow(date: date)
+                            case .new: NewRow()
+                            case .event(let event):
+                                EventRow(event: event, me: model.server.player, players: players, pick: pick)
+                            }
+                        }
+                        ForEach(failed) { failedRow($0) }
                     }
-                    Color.clear.frame(height: 1).id(Self.bottom)
+                    .scrollTargetLayout()
+                    .padding(.horizontal, Metrics.edge)
+                    .padding(.top, Metrics.bubblePadding)
+                    .padding(.bottom, 10)
+                    // Below the padding, so that a jump ends where the list does.
+                    Color.clear.frame(height: 0).id(Self.bottom)
                 }
-                .scrollTargetLayout()
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
             }
             .defaultScrollAnchor(.bottom, for: .initialOffset)
+            // A short list starts at the bottom, next to the field.
+            .defaultScrollAnchor(.bottom, for: .alignment)
             .scrollDismissesKeyboard(.interactively)
-            .onScrollGeometryChange(for: ScrollPlace.self, of: ScrollPlace.init) { old, new in
-                // A new height means rows or the keyboard moved the bottom, not the reader.
-                if old.content == new.content && old.visible == new.visible { follows = new.atBottom }
-            }
-            .onScrollPhaseChange { _, phase, context in
-                if phase == .interacting { follows = false }
-                moving = phase != .idle
-                guard phase == .idle else { return }
-                let place = ScrollPlace(context.geometry)
-                follows = place.atBottom
+            .followsBottom($follow, jump: { scrollToBottom(proxy) }) { place in
                 // Only for someone who scrolled there: the top is also in sight before the first
                 // jump to the bottom.
-                if place.nearTop && !follows && model.loadsByItself { loadOlder(proxy) }
+                if place.nearTop && !follow.follows && model.loadsByItself { loadOlder(proxy) }
             }
+            .onScrollPhaseChange { _, phase, _ in moving = phase != .idle }
             .onScrollTargetVisibilityChange(idType: TimelineRow.ID.self, threshold: 0.5) { ids in
                 onScreen = Set(ids)
             }
             .onChange(of: model.events.last?.seq) {
-                guard follows else { return }
+                guard follow.stays else { return }
                 model.showRecent()
                 scrollToBottom(proxy)
             }
-            .onChange(of: composing) {
-                if composing && follows { scrollToBottom(proxy) }
+        }
+        .overlay { empty }
+    }
+
+    @ViewBuilder private var empty: some View {
+        if model.filter != .all {
+            if failed.isEmpty && !model.shown.contains(where: { model.filter.shows($0.type) }) {
+                VStack(spacing: Metrics.bubblePadding) {
+                    IconView(model.filter.icon, size: 52, weight: 1.5)
+                    Text("Nothing here")
+                        .font(.system(.body, design: .rounded, weight: .semibold))
+                }
+                .foregroundStyle(palette.muted)
+                .accessibilityElement(children: .combine)
+            }
+        } else if model.events.isEmpty && failed.isEmpty && model.link != .connecting {
+            VStack(spacing: Metrics.edge) {
+                EmptyTelevision().frame(width: 230)
+                Text("No activity yet")
+                    .font(.system(.title2, design: .rounded, weight: .bold))
+            }
+            .padding(Metrics.edge)
+        }
+    }
+
+    private func failedRow(_ message: FailedMessage) -> some View {
+        VStack(alignment: .trailing, spacing: Metrics.tight) {
+            if case .msg(let name, let text) = message.message {
+                HStack(alignment: .bottom, spacing: Metrics.small) {
+                    AvatarView(model.server.player, me: model.server.player, size: 40)
+                    PrivateCard(from: String(localized: "You"), to: name, text: text, time: nil)
+                }
+            } else {
+                OwnBubble(text: message.message.text, time: nil)
+            }
+            FailedActions(model: model, message: message, place: .feed) { key in
+                if key == .newMessage { newMessage() } else { composing = true }
             }
         }
-        .overlay {
-            if model.events.isEmpty && model.link == .online {
-                ContentUnavailableView("No events yet", systemImage: "clock")
-            }
-        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy) {
         Task {
             // The new rows have to be laid out before there is somewhere to scroll to.
             try? await Task.sleep(for: .milliseconds(50))
-            proxy.scrollTo(Self.bottom, anchor: .bottom)
+            // The reader may have taken hold of the list meanwhile.
+            if follow.stays { proxy.scrollTo(Self.bottom, anchor: .bottom) }
         }
     }
 
@@ -113,12 +214,23 @@ struct ActivityView: View {
         Button {
             loadOlder(proxy)
         } label: {
-            HStack {
-                if model.loadingOlder { ProgressView() }
-                Label("Load earlier", systemImage: "arrow.up")
+            HStack(spacing: 6) {
+                if model.loadingOlder {
+                    Spinner(size: 17)
+                } else {
+                    IconView(.send, size: 17, weight: 2.4)
+                }
+                Text("Load earlier")
             }
-            .frame(maxWidth: .infinity)
+            .font(.system(.subheadline, design: .rounded, weight: .bold))
+            .padding(.horizontal, 14)
+            .frame(minHeight: 36)
+            .background(palette.pill.color, in: Capsule())
+            .frame(minHeight: Metrics.minTap)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.steady)
+        .frame(maxWidth: .infinity)
         .disabled(model.loadingOlder)
     }
 
@@ -134,7 +246,7 @@ struct ActivityView: View {
                 anchor = rows.first {
                     if case .event = $0.kind { onScreen.contains($0.id) } else { false }
                 }?.id
-                wasAtBottom = follows
+                wasAtBottom = follow.follows
             }
             try? await Task.sleep(for: .milliseconds(50))
             if wasAtBottom {
@@ -145,150 +257,76 @@ struct ActivityView: View {
         }
     }
 
-    private func pick(_ name: String) {
-        showingPlayers = false
-        model.draft = TimelineLogic.prefill(model.draft, to: name)
-        composing = true
-    }
-
-    @ViewBuilder private var banner: some View {
-        switch model.link {
-        case .needsPairing:
-            Button {
-                store.pairing = PairPrefill(address: model.server.address.absoluteString)
-            } label: {
-                Label("Pair again", systemImage: "key.fill").frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .padding(8)
-            .background(.bar)
-        case .notAllowed:
-            Label("This server does not allow you", systemImage: "hand.raised.fill")
-                .frame(maxWidth: .infinity)
-                .padding(8)
-                .foregroundStyle(.red)
-                .background(.bar)
-        default:
-            EmptyView()
-        }
-    }
-
-    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            Menu {
-                Picker("Servers", selection: Binding(get: { model.server.id }, set: store.select)) {
-                    ForEach(store.servers) { server in
-                        Text(verbatim: server.name).tag(server.id)
-                    }
-                }
-                Button("Add server", systemImage: "plus") { store.pairing = PairPrefill() }
-                Button("Remove server", systemImage: "trash", role: .destructive) {
-                    confirmingRemoval = true
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(verbatim: model.server.name).font(.headline).lineLimit(1)
-                    Image(systemName: "chevron.down").font(.caption).accessibilityHidden(true)
-                }
-                .frame(maxWidth: 190, alignment: .leading)
-            }
-        }
-        ToolbarItem(placement: .topBarTrailing) { status }
-        ToolbarItem(placement: .topBarTrailing) {
-            Menu("Filter", systemImage: model.filter == .all ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill") {
-                ForEach(EventFilter.allCases.filter { $0 != .all }, id: \.self) { filter in
-                    Toggle(filter.title, isOn: shows(filter))
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private var status: some View {
-        switch model.link {
-        case .online:
-            Button {
-                showingPlayers = true
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "circle.fill").font(.system(size: 8)).foregroundStyle(.green)
-                        .accessibilityHidden(true)
-                    Text("\(model.online.count) online")
-                }
-            }
-        case .connecting:
-            ProgressView().accessibilityLabel("Connecting")
-        case .offline:
-            HStack(spacing: 4) {
-                Image(systemName: "wifi.slash").accessibilityHidden(true)
-                Text("Offline")
-            }
-            .foregroundStyle(.secondary)
-        case .needsPairing, .notAllowed:
-            EmptyView()
-        }
-    }
-
-    /// Turning the chosen one off goes back to everything.
-    private func shows(_ filter: EventFilter) -> Binding<Bool> {
-        Binding(
-            get: { model.filter == filter },
-            set: { model.filter = $0 ? filter : .all })
-    }
 }
 
 extension EventFilter {
     var title: LocalizedStringKey {
         switch self {
-        // Not an item of the menu.
-        case .all: "Filter"
+        case .all: "All"
         case .chat: "Chat"
         case .privateMessage: "Private messages"
         case .presence: "Joins and leaves"
         case .death: "Deaths"
-        case .progress: "Advancements"
+        case .progress: "Advancements and quests"
         case .server: "Server"
         }
     }
-}
 
-private struct ScrollPlace: Equatable {
-    let content: CGFloat
-    let visible: CGFloat
-    let atBottom: Bool
-    let nearTop: Bool
-
-    init(_ geometry: ScrollGeometry) {
-        content = geometry.contentSize.height
-        visible = geometry.containerSize.height
-        atBottom = geometry.visibleRect.maxY >= geometry.contentSize.height - 40
-        nearTop = geometry.visibleRect.minY <= 100
+    var icon: Icon {
+        switch self {
+        case .all: .all
+        case .chat: .chat
+        case .privateMessage: .message
+        case .presence: .join
+        case .death: .death
+        case .progress: .advancement
+        case .server: .start
+        }
     }
 }
 
 private struct DayRow: View {
     let date: Date
 
+    @Environment(\.palette) private var palette
+
     var body: some View {
         Text(date, format: .dateTime.year().month().day().weekday())
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(.secondary)
+            .font(.system(.subheadline, design: .rounded, weight: .bold))
+            .padding(.horizontal, 14)
+            .frame(minHeight: 36)
+            .background(palette.pill.color, in: Capsule())
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 4)
             .accessibilityAddTraits(.isHeader)
     }
 }
 
 private struct NewRow: View {
+    @Environment(\.palette) private var palette
+
     var body: some View {
-        HStack {
+        HStack(spacing: Metrics.bubblePadding) {
             line
-            Text("New").font(.footnote.weight(.semibold)).foregroundStyle(.red)
+            Text("New").font(.system(.subheadline, design: .rounded, weight: .bold))
             line
         }
+        .foregroundStyle(palette.new)
         .accessibilityElement(children: .combine)
     }
 
     private var line: some View {
-        Rectangle().fill(.red).frame(height: 1)
+        DottedLine()
+            // 5 from the middle of one dot to the next.
+            .stroke(style: StrokeStyle(lineWidth: 3, lineCap: .round, dash: [0.1, 4.9]))
+            .frame(height: 3)
+    }
+}
+
+private struct DottedLine: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+        return path
     }
 }

@@ -714,6 +714,20 @@ final class TimelineModelTests: XCTestCase {
         XCTAssertTrue(model.outbox.failed.isEmpty)
     }
 
+    func testARejectedMessageOfAConversationGoesBackToItsField() async throws {
+        try writeCache([Fixtures.msg(1, from: Fixtures.sam, to: Fixtures.alex)], read: 1)
+        server.reply("POST", "msg", 400, #"{"error":"bad_request"}"#)
+        let model = await connected()
+        let chat = DraftKey.chat(Fixtures.sam.uuid)
+        await model.send(.msg(to: "Sam", text: "hi"), from: chat)
+        XCTAssertEqual(model.outbox.failed.map(\.failure), [.rejected])
+
+        XCTAssertEqual(model.edit(model.outbox.failed[0].id, in: chat), chat)
+        XCTAssertEqual(model.outbox.draft(for: chat), "hi")
+        XCTAssertEqual(model.outbox.newRecipient, "")
+        XCTAssertTrue(model.outbox.failed.isEmpty)
+    }
+
     func testSomeoneWhoOnlyHasAFailedMessageIsAContact() async throws {
         try writeCache([Fixtures.event(1)], read: 1)
         server.reply("GET", "status", 200, Fixtures.status([]))
@@ -1338,6 +1352,46 @@ final class ServerStoreTests: XCTestCase {
         await store.remove(id)
         try await pair(store, token: "two")
         assertNoTraces(store)
+    }
+
+    // MARK: Cancelled pairing
+
+    /// Cancels as the reply is handed over, after the check inside the transport.
+    private struct CancelledAfterReply: HTTPTransport {
+        let base: any HTTPTransport
+
+        func send(_ request: URLRequest) async throws -> HTTPReply {
+            try Task.checkCancellation()
+            let reply = try await base.send(request)
+            if request.httpMethod == "POST" { withUnsafeCurrentTask { $0?.cancel() } }
+            return reply
+        }
+
+        func lines(_ request: URLRequest) async throws -> AsyncThrowingStream<String, any Error> {
+            try await base.lines(request)
+        }
+    }
+
+    func testATokenThatArrivesAfterCancellingIsGivenBackAndNotKept() async throws {
+        server.reply("POST", "pair", 200, Fixtures.pairResponse(token: "late"))
+        let store = ServerStore(
+            directory: folder, tokens: tokens,
+            makeTransport: { [server] report in CancelledAfterReply(base: server.transport(report)) })
+        store.pairing = PairPrefill()
+        let request = Task {
+            try await store.pair(base: Fixtures.base, code: "ABCD2345", deviceName: "Test phone")
+        }
+        do {
+            try await request.value
+            XCTFail("a cancelled pairing succeeded")
+        } catch is CancellationError {}
+        XCTAssertEqual(store.servers, [])
+        XCTAssertNil(store.model)
+        XCTAssertNil(tokens.token(for: id))
+        XCTAssertNotNil(store.pairing)
+        XCTAssertEqual(
+            server.requests("DELETE", "device").map { $0.value(forHTTPHeaderField: "Authorization") },
+            ["Bearer late"])
     }
 
     // MARK: Waiting to pair
