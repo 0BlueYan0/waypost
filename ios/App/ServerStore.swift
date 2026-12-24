@@ -71,12 +71,20 @@ final class ServerStore {
     /// Adds the server, or replaces the token and address of one already here.
     func pair(base: URL, code: String, deviceName: String) async throws {
         let client = APIClient(baseURL: base, token: nil, transport: makeTransport { _ in })
+        let asked = pairing?.id
         let result: PairResult
         do {
             result = try await client.pair(code: code, deviceName: deviceName)
         } catch APIError.rateLimited(let seconds?) {
             pairWait = (Self.key(base), now().addingTimeInterval(Double(seconds)))
             throw APIError.rateLimited(retryAfter: seconds)
+        }
+        if Task.isCancelled || pairing?.id != asked {
+            // The screen was closed or another link arrived, but the server has already made the
+            // token. A task of its own, because a cancelled one cannot send.
+            let paired = APIClient(baseURL: base, token: result.token, transport: makeTransport { _ in })
+            await Task { try? await paired.unpair() }.value
+            throw CancellationError()
         }
         let server = SavedServer(
             id: result.server.id, name: result.server.name, address: base, player: result.player)
@@ -125,7 +133,7 @@ final class ServerStore {
     }
 
     /// The same server, however its address is written.
-    private static func key(_ address: URL) -> String {
+    static func key(_ address: URL) -> String {
         var parts = URLComponents(url: address, resolvingAgainstBaseURL: true) ?? URLComponents()
         parts.scheme = parts.scheme?.lowercased()
         parts.host = parts.host?.lowercased()
