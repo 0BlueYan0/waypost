@@ -88,4 +88,43 @@ final class PictureTests: XCTestCase {
         picture.lifetime = .keepAlways
         add(picture)
     }
+
+    /// The whole screens on the smallest phone, 375 by 667 without a home indicator. No simulator
+    /// of that size comes with the build machines.
+    func testTheSmallestPhone() async throws {
+        let paired = try XCTUnwrap(SampleData.store(arguments: ["-sample", "-design"]))
+        paired.setActive(true)
+        let model = try XCTUnwrap(paired.model)
+        await waitFor("online") { model.online.count == 3 }
+        try await shoot(MainView(store: paired, model: model), "small-home")
+        paired.setActive(false)
+
+        let new = try XCTUnwrap(SampleData.store(arguments: ["-sample", "-pair"]))
+        let prefill = PairPrefill(address: "https://mons.example.com", code: "ABCD2345")
+        try await shoot(PairView(store: new, prefill: prefill, cancellable: true), "small-code")
+    }
+
+    /// Text fields and scroll views are only drawn in a window.
+    private func shoot(_ view: some View, _ name: String) async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 10, y: 100, width: 375, height: 667)
+        let controller = UIHostingController(rootView: view.schemePalette())
+        window.rootViewController = controller
+        window.isHidden = false
+        window.layoutIfNeeded()
+        // The window still gets the insets of the simulated phone. The small one only has a
+        // status bar, 20 high.
+        controller.additionalSafeAreaInsets = UIEdgeInsets(
+            top: 20 - window.safeAreaInsets.top, left: 0, bottom: -window.safeAreaInsets.bottom, right: 0)
+        try await Task.sleep(for: .seconds(2))
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        window.isHidden = true
+        let picture = XCTAttachment(image: image)
+        picture.name = "shot-\(name)"
+        picture.lifetime = .keepAlways
+        add(picture)
+    }
 }

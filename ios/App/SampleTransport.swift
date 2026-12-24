@@ -5,6 +5,10 @@ import WaypostKit
 /// `-sample`: the app on the files in `protocol/samples`, with no network. Also `-pair` for no
 /// server yet, `-offline`, `-long` for a history to scroll through and `-live` for an event
 /// that arrives a few seconds later.
+///
+/// `-design` shows what the design was drawn with instead, to compare the two. For the states of
+/// the design there are `-empty`, `-fails` (nothing can be sent), `-unknown` (nobody has that
+/// name), `-busy` (wait ten seconds), `-repair` and `-blocked`.
 enum SampleData {
     @MainActor
     static func store(arguments: [String]) -> ServerStore? {
@@ -14,9 +18,7 @@ enum SampleData {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
         let tokens = MemoryTokenStore()
-        let server = SampleServer(
-            offline: arguments.contains("-offline"), long: arguments.contains("-long"),
-            live: arguments.contains("-live"))
+        let server = SampleServer(Set(arguments))
         if !arguments.contains("-pair") {
             let paired = server.paired
             let saved = ServerStore.Saved(
@@ -27,11 +29,12 @@ enum SampleData {
                 ], selected: paired.server.id)
             tokens.set(paired.token, for: paired.server.id)
             try? JSONEncoder().encode(saved).write(to: directory.appending(path: "servers.json"))
-            // Offline shows what an earlier connection left behind.
-            if server.offline {
+            // Offline shows what an earlier connection left behind. The design has news since then.
+            if server.offline || server.design {
                 var cache = Timeline()
-                cache.merge(server.events)
-                cache.lastReadSeq = cache.lastSeq - 3
+                cache.merge(server.design && !server.offline ? Array(server.events.prefix(4)) : server.events)
+                cache.lastReadSeq = server.design ? 4 : cache.lastSeq - 3
+                cache.lastOnline = server.offline ? server.status.online : nil
                 let name = "timeline-\(paired.server.id.uuidString.lowercased()).json"
                 try? JSONEncoder().encode(cache).write(to: directory.appending(path: name))
             }
@@ -43,21 +46,36 @@ enum SampleData {
 }
 
 private struct SampleServer: Sendable {
-    let offline: Bool
-    let live: Bool
+    let arguments: Set<String>
     let paired: PairResult
+    let status: ServerStatus
     /// Oldest first.
     let events: [ServerEvent]
 
-    init(offline: Bool, long: Bool, live: Bool) {
-        self.offline = offline
-        self.live = live
+    var offline: Bool { arguments.contains("-offline") }
+    var live: Bool { arguments.contains("-live") }
+    var design: Bool { arguments.contains("-design") }
+    /// How this server turns the device away, if it does.
+    var refusal: Int? { arguments.contains("-repair") ? 401 : arguments.contains("-blocked") ? 403 : nil }
+
+    init(_ arguments: Set<String>) {
+        self.arguments = arguments
+        if arguments.contains("-design") {
+            let empty = arguments.contains("-empty")
+            paired = Self.decode(
+                #"{"token":"sample","player":\#(DesignSample.me),"server":\#(DesignSample.server)}"#)
+            status = Self.decode(
+                #"{"server":\#(DesignSample.server),"online":[\#(empty ? "" : DesignSample.online)]}"#)
+            events = empty ? [] : DesignSample.events.map(Self.decode)
+            return
+        }
+        status = try! JSONDecoder().decode(ServerStatus.self, from: Self.data("status-response.json"))
         paired = try! JSONDecoder().decode(PairResult.self, from: Self.data("pair-response.json"))
         var events = try! FileManager.default.contentsOfDirectory(atPath: Self.folder.path)
             .filter { $0.hasPrefix("event-") }
             .map { try JSONDecoder().decode(ServerEvent.self, from: Self.data($0)) }
             .sorted { $0.seq < $1.seq }
-        if long {
+        if arguments.contains("-long") {
             let shift: Int64 = 60
             let history = (1...shift).map { number in
                 Self.chat(number, time: events[0].time - (shift - number + 1) * 1000, "history \(number)")
@@ -65,6 +83,10 @@ private struct SampleServer: Sendable {
             events = history + events.map { Self.moved($0, by: shift) }
         }
         self.events = events
+    }
+
+    private static func decode<Value: Decodable>(_ json: String) -> Value {
+        try! JSONDecoder().decode(Value.self, from: Data(json.utf8))
     }
 
     static var folder: URL { Bundle.main.url(forResource: "samples", withExtension: nil)! }
@@ -90,15 +112,52 @@ private struct SampleServer: Sendable {
     }
 }
 
+/// The server, people and events of the design. The last bytes of the ids choose its colors.
+private enum DesignSample {
+    static let server = #"{"id":"00000000-0000-0000-0000-0000000000aa","name":"All the Mons"}"#
+    static let alex = #"{"uuid":"00000000-0000-0000-0000-000000000010","name":"Alex"}"#
+    static let sam = #"{"uuid":"00000000-0000-0000-0000-000000000011","name":"Sam"}"#
+    static let kai = #"{"uuid":"00000000-0000-0000-0000-000000000012","name":"Kai"}"#
+    static let me = #"{"uuid":"00000000-0000-0000-0000-000000000013","name":"Robin"}"#
+    static let online = [alex, sam, kai].joined(separator: ",")
+
+    static let events = [
+        event(1, 4, "join", alex),
+        event(2, 10, "advancement", alex, #","text":"Acquire Hardware","key":"advancements.story.smelt_iron.title""#),
+        event(
+            3, 12, "death", sam,
+            #","text":"Sam was blown up by Creeper","key":"death.attack.explosion.player","args":["Sam","Creeper"]"#),
+        event(4, 15, "chat", sam, #","text":"等我撿東西""#),
+        event(5, 20, "quest", alex, #","text":"第一台機器""#),
+        event(6, 22, "msg", sam, #","text":"你要上線嗎","to":\#(me)"#),
+    ]
+
+    /// Minutes after nine in the evening of today.
+    private static func event(
+        _ seq: Int, _ minute: Int, _ type: String, _ player: String, _ rest: String = ""
+    ) -> String {
+        let date = Calendar.current.date(bySettingHour: 21, minute: minute, second: 0, of: .now)!
+        let time = Int64(date.timeIntervalSince1970 * 1000)
+        return #"{"seq":\#(seq),"time":\#(time),"type":"\#(type)","player":\#(player)\#(rest)}"#
+    }
+}
+
 private struct SampleTransport: HTTPTransport {
     let server: SampleServer
     let report: @Sendable (Bool) async -> Void
 
     func send(_ request: URLRequest) async throws -> HTTPReply {
         if server.offline { throw URLError(.notConnectedToInternet) }
+        if let refusal = server.refusal { return HTTPReply(body: Data(), status: refusal) }
         switch (request.httpMethod ?? "", request.url?.lastPathComponent ?? "") {
         case ("POST", "pair"): return HTTPReply(body: SampleServer.data("pair-response.json"), status: 200)
-        case ("GET", "status"): return HTTPReply(body: SampleServer.data("status-response.json"), status: 200)
+        case ("GET", "status"): return HTTPReply(body: try JSONEncoder().encode(server.status), status: 200)
+        case ("POST", _) where server.arguments.contains("-fails"):
+            return HTTPReply(body: Data(), status: 500)
+        case ("POST", "msg") where server.arguments.contains("-unknown"):
+            return HTTPReply(body: SampleServer.data("error-unknown-player.json"), status: 404)
+        case ("POST", _) where server.arguments.contains("-busy"):
+            return HTTPReply(body: Data(), status: 429, retryAfter: 10)
         case ("GET", "events"):
             let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
             let before = query.first { $0.name == "before" }?.value.flatMap(Int64.init) ?? .max
@@ -115,8 +174,17 @@ private struct SampleTransport: HTTPTransport {
             await report(false)
             throw URLError(.notConnectedToInternet)
         }
+        if let refusal = server.refusal {
+            await report(false)
+            throw APIError(status: refusal, body: Data())
+        }
         await report(true)
         let (stream, continuation) = AsyncThrowingStream<String, any Error>.makeStream()
+        let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let after = query.first { $0.name == "after" }?.value.flatMap(Int64.init) ?? 0
+        for event in server.events where event.seq > after {
+            continuation.yield("data: " + String(decoding: try JSONEncoder().encode(event), as: UTF8.self))
+        }
         if server.live {
             let next = (server.events.last?.seq ?? 0) + 1
             let time = (server.events.last?.time ?? 0) + 1000
