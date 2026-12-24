@@ -20,7 +20,8 @@ Everything is JSON in UTF-8 over HTTPS. Paths start with `/api/v1`, except the p
 - `before` returns events with a `seq` lower than the given one. Without it, the response starts at the newest event and includes it.
 - `limit` defaults to 50. A value outside 1 to 200 is a `bad_request`.
 - `after` returns events with a `seq` higher than the given one. It defaults to 0, which sends everything the server still has. An app that connects for the first time should load `events` first and pass the highest `seq` it got.
-- `deviceName` is required and has 1 to 64 characters, otherwise the answer is `bad_request`.
+- `deviceName` is required and has 1 to 64 characters, otherwise the answer is `bad_request`. The server cleans it like a message before checking the length.
+- A `msg` to your own name is a `bad_request`.
 
 `server.id` is a UUID the server creates on its first start and then keeps, so apps can recognize a server after its name or address changes. `server.name` is for display. `online` lists the players in the game right now, not people using the app.
 
@@ -53,7 +54,7 @@ Fields without a value are left out, including `args` when there are no argument
 
 A `msg` is only ever sent to its sender and its receiver.
 
-Messages sent from the app come back as events like any other, so apps should not add their own copy. The server removes line breaks and `§` from them first, then checks the length. A message with nothing left but spaces is a `bad_request`.
+Messages sent from the app come back as events like any other, so apps should not add their own copy. The server removes line breaks, other control characters and `§` from them first, then checks the length. A message with nothing left but spaces is a `bad_request`.
 
 ## Stream
 
@@ -71,9 +72,12 @@ The body is `{"error": "<code>"}`.
 | 401 | `unauthorized` | No token, or it was revoked. Pair again |
 | 403 | `not_allowed` | The player is banned or not on the whitelist |
 | 404 | `unknown_player` | Nobody with that name is online or has paired |
+| 404 | `not_found` | No such path |
+| 405 | `method_not_allowed` | The path does not take that method |
 | 410 | `code_expired` | The pairing code is wrong, used or expired |
 | 413 | `too_long` | The message is longer than 256 characters, or the request is larger than 16 KB |
 | 429 | `rate_limited` | Too many requests, or 64 streams are already open |
+| 500 | `internal` | The server failed. Its log says why |
 
 Lengths are counted in UTF-16 code units, like Minecraft does: `length()` in Java and Kotlin, `utf16.count` in Swift.
 

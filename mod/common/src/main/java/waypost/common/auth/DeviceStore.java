@@ -78,6 +78,11 @@ public final class DeviceStore {
     private volatile State state;
     /** Names of players who may pair soon. They have no device yet, so they are not saved. */
     private final Map<UUID, String> expected = new HashMap<>();
+    /**
+     * Expected players whose name was seen on someone else since. Without a device there is nothing
+     * in the state to mark yet, and using the code later must not give them the name back.
+     */
+    private final Set<UUID> overtaken = new HashSet<>();
 
     private DeviceStore(Path file, State state) {
         this.file = file;
@@ -187,6 +192,12 @@ public final class DeviceStore {
     /** Records the player's current name. A failure to save it is only logged. */
     public synchronized void rename(PlayerRef player) {
         expected.computeIfPresent(player.uuid(), (uuid, old) -> player.name());
+        overtaken.remove(player.uuid());
+        expected.forEach((other, name) -> {
+            if (!other.equals(player.uuid()) && name.equalsIgnoreCase(player.name())) {
+                overtaken.add(other);
+            }
+        });
         State next = state.copy();
         // Most logins change nothing and do not have to write the file.
         if (!receive(next, player.uuid(), player.name())) {
@@ -228,6 +239,7 @@ public final class DeviceStore {
 
     synchronized void forget(UUID player) {
         expected.remove(player);
+        overtaken.remove(player);
     }
 
     /**
@@ -246,7 +258,12 @@ public final class DeviceStore {
         State next = state.copy();
         next.devices().put(device.tokenHash(), device);
         next.names().put(current.uuid(), current.name());
-        receive(next, current.uuid(), current.name());
+        if (overtaken.contains(current.uuid())) {
+            // Using a code is not being seen with the name: whoever took it since keeps it.
+            next.outdated().add(current.uuid());
+        } else {
+            receive(next, current.uuid(), current.name());
+        }
         try {
             write(next);
         } catch (IOException e) {

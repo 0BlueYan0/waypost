@@ -229,6 +229,65 @@ class DeviceStoreTest {
         assertEquals(Optional.of(ALEX), store.findPaired("Alex"));
     }
 
+    /** Alex asks to pair, and before the code is used the name is seen on Sam. */
+    private DeviceStore.Issued pairAlexAfterSamTookTheName() {
+        PairingService.Offer offer = pairing.create(ALEX);
+        store.rename(new PlayerRef(SAM.uuid(), "alex"));
+        return pairing.claim(offer.code(), "Phone").orElseThrow();
+    }
+
+    @Test
+    void aNameTakenWhilePairingStaysOutdatedUntilTheOwnerIsSeenAgain() throws IOException {
+        DeviceStore.Issued issued = pairAlexAfterSamTookTheName();
+        assertEquals(Optional.empty(), store.findPaired("Alex"));
+        assertEquals(Optional.of(issued.device()), store.authenticate(issued.token()));
+        reopen();
+        assertEquals(Optional.empty(), store.findPaired("Alex"));
+        assertTrue(store.authenticate(issued.token()).isPresent());
+        store.rename(ALEX);
+        assertEquals(Optional.of(ALEX), store.findPaired("Alex"));
+    }
+
+    @Test
+    void usingTheCodeDoesNotTakeTheNameBackFromAPairedPlayer() throws IOException {
+        pair(SAM, "Phone");
+        pairAlexAfterSamTookTheName();
+        PlayerRef samAsAlex = new PlayerRef(SAM.uuid(), "alex");
+        assertEquals(Optional.of(samAsAlex), store.findPaired("Alex"));
+        reopen();
+        assertEquals(Optional.of(samAsAlex), store.findPaired("Alex"));
+    }
+
+    @Test
+    void anotherDeviceDoesNotRefreshATakenName() throws IOException {
+        pair(ALEX, "Tablet");
+        pairAlexAfterSamTookTheName();
+        assertEquals(Optional.empty(), store.findPaired("Alex"));
+        reopen();
+        assertEquals(Optional.empty(), store.findPaired("Alex"));
+    }
+
+    @Test
+    void seeingTheOwnerAgainBeforeTheCodeIsUsedRestoresTheName() throws IOException {
+        PairingService.Offer offer = pairing.create(ALEX);
+        store.rename(new PlayerRef(SAM.uuid(), "alex"));
+        store.rename(ALEX);
+        pairing.claim(offer.code(), "Phone").orElseThrow();
+        assertEquals(Optional.of(ALEX), store.findPaired("Alex"));
+        reopen();
+        assertEquals(Optional.of(ALEX), store.findPaired("Alex"));
+    }
+
+    @Test
+    void askingAgainRestoresATakenName() throws IOException {
+        pairing.create(ALEX);
+        store.rename(new PlayerRef(SAM.uuid(), "alex"));
+        pair(ALEX, "Phone");
+        assertEquals(Optional.of(ALEX), store.findPaired("Alex"));
+        reopen();
+        assertEquals(Optional.of(ALEX), store.findPaired("Alex"));
+    }
+
     @Test
     void looksUpTheCurrentNameOfAPairedPlayer() throws IOException {
         assertEquals(Optional.empty(), store.player(ALEX.uuid()));

@@ -259,7 +259,8 @@ public final class EventStore implements Closeable {
         return List.copyOf(found.values());
     }
 
-    private static boolean isVisible(Event event, UUID viewer) {
+    /** Private messages only for their sender and receiver. The one rule for reads and live events. */
+    public static boolean isVisible(Event event, UUID viewer) {
         if (event.type() != EventType.MSG) {
             return true;
         }
