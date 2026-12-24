@@ -6,19 +6,51 @@ enum LinkState: Equatable {
     case connecting, online, offline, needsPairing, notAllowed
 }
 
-enum EventCategory: String, CaseIterable {
-    case chat, privateMessage, presence, death, progress
+/// The one kind of event the feed is narrowed to, in the order of the menu.
+enum EventFilter: CaseIterable {
+    case all, chat, privateMessage, progress, death, presence, server
 
-    init(_ type: EventType) {
-        self =
-            switch type {
-            case .chat: .chat
-            case .msg: .privateMessage
-            case .join, .leave, .serverStart, .serverStop: .presence
-            case .death: .death
-            case .advancement, .quest: .progress
-            }
+    func shows(_ type: EventType) -> Bool {
+        switch self {
+        case .all: true
+        case .chat: type == .chat
+        case .privateMessage: type == .msg
+        case .progress: type == .advancement || type == .quest
+        case .death: type == .death
+        case .presence: type == .join || type == .leave
+        case .server: type == .serverStart || type == .serverStop
+        }
     }
+}
+
+/// What is on screen, as far as reading is concerned.
+enum Screen: Equatable {
+    case other, feed
+    case chat(UUID)
+}
+
+/// One bubble of a conversation.
+enum ThreadItem: Identifiable {
+    case event(ServerEvent)
+    case failed(FailedMessage)
+
+    var id: String {
+        switch self {
+        case .event(let event): "event-\(event.seq)"
+        case .failed(let message): "failed-\(message.id)"
+        }
+    }
+}
+
+struct Contact: Identifiable {
+    let player: Player
+    /// In the game when the server last said.
+    let online: Bool
+    /// The latest of the conversation, if there is one.
+    let last: ThreadItem?
+    let unread: Int
+
+    var id: UUID { player.uuid }
 }
 
 struct TimelineRow: Identifiable {
@@ -53,7 +85,7 @@ enum TimelineLogic {
 
     /// The divider is drawn only when `events` reach back to `firstNew`.
     static func rows(
-        _ events: [ServerEvent], hidden: Set<EventCategory>, firstNew: Int64?, upTo: Int64,
+        _ events: [ServerEvent], filter: EventFilter, firstNew: Int64?, upTo: Int64,
         calendar: Calendar
     ) -> [TimelineRow] {
         var rows: [TimelineRow] = []
@@ -61,7 +93,7 @@ enum TimelineLogic {
         var days = 0
         let reached = firstNew.map { new in events.first.map { $0.seq <= new } ?? false } ?? false
         var divided = !reached
-        for event in events where !hidden.contains(EventCategory(event.type)) {
+        for event in events where filter.shows(event.type) {
             let date = Date(timeIntervalSince1970: Double(event.time) / 1000)
             let start = calendar.startOfDay(for: date)
             if start != day {
@@ -99,20 +131,6 @@ enum TimelineLogic {
     }
 }
 
-/// The compose field of one server. It outlives the screen's model, so that switching servers or
-/// pairing again neither loses the text nor lets a message still on its way be sent twice.
-@MainActor @Observable
-final class Composer {
-    var draft = ""
-    var sending = false
-    var sendError: SendError?
-}
-
-enum SendError: Equatable {
-    case unknownPlayer(String)
-    case tooLong, rateLimited, failed
-}
-
 /// What the screen of one server shows. A new pairing or another server gets a new model, so
 /// late answers for the old one cannot reach it.
 @MainActor @Observable
@@ -131,20 +149,30 @@ final class TimelineModel {
     private(set) var newUpTo: Int64 = 0
     private(set) var reachedStart = false
     private(set) var loadingOlder = false
-    var hidden: Set<EventCategory> = []
-    /// The lowest `seq` on screen.
-    private var floor: Int64 = 0
-    private let composer: Composer
-    var draft: String {
-        get { composer.draft }
+    var filter = EventFilter.all
+    /// Set by the views. What is shown here counts as read while the app is in front.
+    var screen: Screen {
+        get { shownScreen }
         set {
-            guard newValue != composer.draft else { return }
-            composer.draft = newValue
-            composer.sendError = nil
+            guard newValue != shownScreen else { return }
+            // What arrived while the old screen was up is read by it, not by the new one.
+            flush()
+            shownScreen = newValue
+            enterScreen()
         }
     }
-    var sending: Bool { composer.sending }
-    var sendError: SendError? { composer.sendError }
+    private var shownScreen = Screen.other
+    /// The upper bound asked for on this connection.
+    private var bound: Int64 = 0
+    /// The lowest `seq` on screen.
+    private var floor: Int64 = 0
+    let outbox: Outbox
+    /// The field of the feed.
+    var draft: String {
+        get { outbox.draft(for: .feed) }
+        set { outbox.setDraft(newValue, for: .feed) }
+    }
+    var sending: Bool { outbox.sending }
     @ObservationIgnored var onServerName: ((String) -> Void)?
 
     private let token: String?
@@ -164,17 +192,18 @@ final class TimelineModel {
 
     init(
         server: SavedServer, token: String?, cache: URL,
-        makeTransport: @escaping TransportFactory, composer: Composer = Composer()
+        makeTransport: @escaping TransportFactory, outbox: Outbox = Outbox()
     ) {
         self.server = server
         self.token = token
         self.cache = cache
         self.makeTransport = makeTransport
-        self.composer = composer
+        self.outbox = outbox
         timeline =
             (try? Data(contentsOf: cache)).flatMap { try? JSONDecoder().decode(Timeline.self, from: $0) }
             ?? Timeline()
         events = timeline.events
+        online = timeline.lastOnline ?? []
         showRecent()
         if token == nil { link = .needsPairing }
     }
@@ -186,12 +215,18 @@ final class TimelineModel {
         guard connection == nil, !discarded, token != nil, link != .needsPairing else { return }
         generation += 1
         let generation = generation
-        readUpTo = timeline.lastReadSeq
+        // Taken before the screen marks anything as read.
+        let wasRead = timeline.lastReadSeq
+        bound = 0
         // Until the server answers, only what is already here can have been missed.
         newUpTo = timeline.lastSeq
+        readUpTo = wasRead
         link = .connecting
         let client = client { [weak self] up in await self?.connected(up, generation: generation) }
-        connection = Task { [weak self] in await self?.run(client, generation: generation) }
+        connection = Task { [weak self] in
+            await self?.run(client, wasRead: wasRead, generation: generation)
+        }
+        enterScreen()
     }
 
     /// Called when the app leaves the front, or another server is shown.
@@ -203,7 +238,8 @@ final class TimelineModel {
         refreshing?.cancel()
         refreshing = nil
         flush()
-        timeline.lastReadSeq = timeline.lastSeq
+        // What was waiting in the batch arrived while the screen was still up.
+        markRead(screen)
         save()
     }
 
@@ -219,13 +255,18 @@ final class TimelineModel {
         APIClient(baseURL: server.address, token: token, transport: makeTransport(report))
     }
 
-    private func run(_ client: APIClient, generation: Int) async {
+    private func run(_ client: APIClient, wasRead: Int64, generation: Int) async {
         var wait = 1
         while timeline.lastSeq == 0 {
             do {
                 let page = try await client.events(before: nil, limit: Self.pageSize)
                 guard generation == self.generation else { return }
                 merge(page)
+                // The history a new pairing starts with is not news.
+                if timeline.lastReadSeq == 0 {
+                    timeline.lastReadSeq = timeline.lastSeq
+                    save()
+                }
                 break
             } catch {
                 guard generation == self.generation, !refused(error) else { return }
@@ -236,12 +277,13 @@ final class TimelineModel {
         }
         // Asked before the stream opens, so it cannot cover anything seen as it arrived. The
         // clocks of the phone and the server may disagree, so times cannot tell what was missed.
-        while let readUpTo, readUpTo > 0 {
+        while wasRead > 0 {
             do {
                 // A whole page: newer kinds this version cannot read are left out of the answer.
                 let latest = try await client.events(before: nil, limit: Self.pageSize)
                 guard generation == self.generation else { return }
-                newUpTo = max(newUpTo, latest.map(\.seq).max() ?? 0)
+                bound = latest.map(\.seq).max() ?? 0
+                newUpTo = max(newUpTo, bound)
                 break
             } catch {
                 guard generation == self.generation, !refused(error) else { return }
@@ -279,7 +321,6 @@ final class TimelineModel {
             refreshStatus()
         } else if link != .notAllowed {
             link = .offline
-            online = []
         }
     }
 
@@ -296,6 +337,8 @@ final class TimelineModel {
                     let status = try await client.status()
                     guard generation == self.generation else { return }
                     self.online = status.online
+                    self.timeline.lastOnline = status.online
+                    self.save()
                     self.onServerName?(status.server.name)
                 } catch {
                     guard generation == self.generation else { return }
@@ -331,14 +374,15 @@ final class TimelineModel {
     private func merge(_ new: [ServerEvent]) {
         let before = timeline.events
         timeline.merge(new)
+        removeEchoed(new)
         if let first = timeline.events.first?.seq {
             // Keeps what the 2,000 limit pushed out on screen, with no gap after older pages.
             older = TimelineLogic.merge(older, (before + new).filter { $0.seq < first })
         }
         events = TimelineLogic.merge(older, timeline.events)
-        // In the foreground it is seen as it arrives, and the app may be killed without `stop`.
-        // The divider uses `readUpTo`, which stays as it was.
-        if connection != nil { timeline.lastReadSeq = timeline.lastSeq }
+        // Seen as it arrives, and the app may be killed without `stop`. The divider uses
+        // `readUpTo`, which stays as it was.
+        if connection != nil { markRead(screen) }
         save()
     }
 
@@ -348,6 +392,104 @@ final class TimelineModel {
         try? data.write(to: cache, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
+    // MARK: Reading
+
+    private func markRead(_ screen: Screen) {
+        switch screen {
+        case .other: break
+        case .feed: timeline.lastReadSeq = timeline.lastSeq
+        case .chat(let peer):
+            guard unread(from: peer) > 0 else { return }
+            var read = timeline.readMessages ?? [:]
+            read[peer.uuidString.lowercased()] = timeline.lastSeq
+            timeline.readMessages = read
+        }
+    }
+
+    /// Nothing is read while the app is not in front, which is when there is no connection.
+    private func enterScreen() {
+        guard connection != nil else { return }
+        if screen == .feed {
+            readUpTo = timeline.lastReadSeq
+            newUpTo = max(bound, timeline.lastSeq)
+        }
+        markRead(screen)
+        save()
+    }
+
+    private func isUnread(_ event: ServerEvent) -> Bool {
+        guard event.seq > timeline.lastReadSeq, event.player?.uuid != server.player.uuid else {
+            return false
+        }
+        guard event.type == .msg, let sender = event.player?.uuid else { return true }
+        return event.seq > timeline.readMessages?[sender.uuidString.lowercased()] ?? 0
+    }
+
+    /// Events not seen on the feed or, for private messages, in their conversation.
+    var feedUnread: Int { events.count(where: isUnread) }
+
+    func unread(from peer: UUID) -> Int {
+        messages(with: peer).count { $0.player?.uuid == peer && isUnread($0) }
+    }
+
+    // MARK: Conversations
+
+    /// The other side of a private message of this player, `nil` for everything else.
+    private func peer(of event: ServerEvent) -> Player? {
+        guard event.type == .msg, let from = event.player, let to = event.to else { return nil }
+        let me = server.player.uuid
+        if from.uuid == me { return to.uuid == me ? nil : to }
+        return to.uuid == me ? from : nil
+    }
+
+    private func messages(with peer: UUID) -> [ServerEvent] {
+        events.filter { self.peer(of: $0)?.uuid == peer }
+    }
+
+    func thread(with peer: UUID) -> [ThreadItem] {
+        messages(with: peer).map(ThreadItem.event)
+            + outbox.failed.filter { $0.peer == peer }.map(ThreadItem.failed)
+    }
+
+    /// Those in the game and those with a conversation, the latest conversation first.
+    var contacts: [Contact] {
+        var players: [UUID: Player] = [:]
+        var latest: [UUID: ServerEvent] = [:]
+        for event in events {
+            guard let other = peer(of: event) else { continue }
+            players[other.uuid] = other
+            latest[other.uuid] = event
+        }
+        for player in online where player.uuid != server.player.uuid { players[player.uuid] = player }
+        var failed: [UUID: FailedMessage] = [:]
+        for message in outbox.failed {
+            guard let peer = message.peer else { continue }
+            failed[peer] = message
+            // Someone only seen in chat or joining, who is neither online nor written with.
+            if players[peer] == nil { players[peer] = seenPlayers.first { $0.uuid == peer } }
+        }
+        let inGame = Set(online.map(\.uuid))
+        let contacts = players.values.map { player -> (Contact, Int64) in
+            let event = latest[player.uuid]
+            var last = event.map(ThreadItem.event)
+            var at = event?.seq ?? 0
+            if let message = failed[player.uuid] {
+                last = .failed(message)
+                at = max(at, message.after)
+            }
+            let contact = Contact(
+                player: player, online: inGame.contains(player.uuid), last: last,
+                unread: unread(from: player.uuid))
+            return (contact, at)
+        }
+        return contacts.sorted {
+            $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.player.name.lowercased() < $1.0.player.name.lowercased()
+        }.map(\.0)
+    }
+
+    /// What the television of the home screen shows.
+    var lastActivity: ServerEvent? { events.last { $0.type != .chat && $0.type != .msg } }
+
     /// Every player name seen, which death messages must not translate.
     var playerNames: Set<String> {
         Set(events.flatMap { [$0.player?.name, $0.to?.name].compactMap(\.self) } + online.map(\.name))
@@ -356,7 +498,7 @@ final class TimelineModel {
     func rows(calendar: Calendar) -> [TimelineRow] {
         // Looked for in everything held, so that the screen's window does not move the divider.
         TimelineLogic.rows(
-            shown, hidden: hidden,
+            shown, filter: filter,
             firstNew: TimelineLogic.firstNew(events, after: readUpTo, upTo: newUpTo), upTo: newUpTo,
             calendar: calendar)
     }
@@ -376,7 +518,7 @@ final class TimelineModel {
 
     /// Scrolling to the top loads more only without a filter. A filter can leave the top in
     /// sight however much is loaded, which would fetch the whole history.
-    var loadsByItself: Bool { hidden.isEmpty && !reachedStart }
+    var loadsByItself: Bool { filter == .all && !reachedStart }
 
     /// `whenStill` returns once rows may be put above the reader without moving what they see.
     func loadOlder(whenStill: @MainActor () async -> Void = {}) async {
@@ -417,32 +559,212 @@ final class TimelineModel {
         }
     }
 
-    var canSend: Bool {
-        link == .online && !sending && overLimit == 0 && message != nil && !unsupported
+    var canSend: Bool { message.map(canSend) ?? false }
+
+    func canSend(_ message: OutgoingMessage) -> Bool {
+        let parts: [String]
+        switch message {
+        case .chat(let text): parts = [text]
+        case .msg(let to, let text): parts = [text, to]
+        case .unsupportedCommand: return false
+        }
+        return link == .online && !sending && outbox.secondsLeft == 0
+            && parts[0].utf16.count <= Self.limit
+            && !parts.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
+    /// Sends what is in the field of the feed.
     func send() async {
-        guard canSend, let message else { return }
-        let sent = draft
+        guard let message else { return }
+        await send(message, from: .feed)
+    }
+
+    /// The field of `key` is emptied once the message is sent or has become a failed one.
+    func send(_ message: OutgoingMessage, from key: DraftKey) async {
+        guard canSend(message) else { return }
+        let outbox = outbox
+        let typed = outbox.draft(for: key)
+        let recipient = outbox.newRecipient
+        let peer = receiver(of: message, from: key)
+        // Taken before it leaves: the event it becomes can arrive before the answer does.
+        let after = max(timeline.lastSeq, pending.map(\.seq).max() ?? 0)
+        outbox.reject(key, nil)
+        switch await deliver(message) {
+        case .refused:
+            return
+        case .wait(let seconds):
+            // The text stays. With a time to wait, the countdown says why.
+            if seconds == nil { outbox.reject(key, .rateLimited) }
+            return
+        case .tooLong:
+            outbox.reject(key, .tooLong)
+            return
+        case .failed(let failure):
+            outbox.failed.append(
+                FailedMessage(
+                    message: message, peer: peer, origin: key, failure: failure, after: after))
+            removeEchoed(events)
+        case .sent:
+            break
+        }
+        filter = .all
+        // What was typed while waiting stays.
+        guard outbox.draft(for: key) == typed else { return }
+        outbox.setDraft("", for: key)
+        if key == .newMessage && outbox.newRecipient == recipient { outbox.newRecipient = "" }
+    }
+
+    /// Sends a failed message again.
+    func retry(_ id: UUID) async {
+        let outbox = outbox
+        guard let failed = outbox.failed.first(where: { $0.id == id }), canSend(failed.message)
+        else { return }
+        // Wherever the bubble can be seen, and where it was typed.
+        var places: Set<DraftKey> = [.feed, failed.origin]
+        if let peer = failed.peer { places.insert(.chat(peer)) }
+        for place in places { outbox.reject(place, nil) }
+        let message = failed.message
+        let result = await deliver(message)
+        if case .sent = result { filter = .all }
+        // Its event may have taken the bubble away while the answer was still coming.
+        guard let index = outbox.failed.firstIndex(where: { $0.id == id }) else { return }
+        switch result {
+        case .sent:
+            outbox.failed.remove(at: index)
+        case .failed(let failure):
+            outbox.failed[index].failure = failure
+        case .wait(let seconds):
+            if seconds == nil { for place in places { outbox.reject(place, .rateLimited) } }
+        case .tooLong:
+            for place in places { outbox.reject(place, .tooLong) }
+        case .refused:
+            break
+        }
+    }
+
+    /// Whether the bubble shown in `place` offers to send again, rather than to correct it.
+    /// Someone who wrote before exists, and only has to be back.
+    func retries(_ failed: FailedMessage, in place: DraftKey) -> Bool {
+        switch failed.failure {
+        case .undelivered: return true
+        case .rejected: return false
+        case .unknownPlayer:
+            guard case .chat(let peer) = place else { return false }
+            return messages(with: peer).contains { $0.player?.uuid == peer }
+        }
+    }
+
+    /// An answer can be lost after the server took the message. Its event then comes down the
+    /// stream, and the bubble would get it sent a second time.
+    private func removeEchoed(_ new: [ServerEvent]) {
+        for event in new
+        where event.source == "app" && event.player?.uuid == server.player.uuid
+            && !outbox.echoed.contains(event.seq)
+        {
+            guard let index = outbox.failed.firstIndex(where: { isEcho(event, of: $0) }) else { continue }
+            outbox.failed.remove(at: index)
+            outbox.echoed.insert(event.seq)
+        }
+    }
+
+    private func isEcho(_ event: ServerEvent, of failed: FailedMessage) -> Bool {
+        guard failed.failure == .undelivered, event.seq > failed.after, let echoed = event.text
+        else { return false }
+        let text: String
+        switch failed.message {
+        case .chat(let typed):
+            guard event.type == .chat else { return false }
+            text = typed
+        case .msg(let name, let typed):
+            guard event.type == .msg, let to = event.to else { return false }
+            // Without a known player there is only the name to go by.
+            guard failed.peer.map({ $0 == to.uuid }) ?? (to.name.lowercased() == name.lowercased())
+            else { return false }
+            text = typed
+        case .unsupportedCommand:
+            return false
+        }
+        return Self.cleaned(text) == Self.cleaned(echoed)
+    }
+
+    /// What the server does to a text, see `clean` in the mod: no `§`, line breaks or control
+    /// characters.
+    private static func cleaned(_ text: String) -> [Unicode.Scalar] {
+        text.unicodeScalars.filter {
+            switch $0.value {
+            case 0..<0x20, 0x7F...0x9F, 0xA7, 0x2028, 0x2029: false
+            default: true
+            }
+        }
+    }
+
+    /// Puts a failed message back into the field to correct it, and says which field.
+    @discardableResult
+    func edit(_ id: UUID, in place: DraftKey) -> DraftKey? {
+        // While it is on its way, taking it back could get it sent twice.
+        guard !sending, let index = outbox.failed.firstIndex(where: { $0.id == id }) else { return nil }
+        let message = outbox.failed.remove(at: index).message
+        switch message {
+        case .chat(let text):
+            outbox.setDraft(text, for: .feed)
+            return .feed
+        case .msg(let to, let text):
+            if place == .feed {
+                outbox.setDraft("/msg \(to) \(text)", for: .feed)
+                return .feed
+            }
+            outbox.newRecipient = to
+            outbox.setDraft(text, for: .newMessage)
+            return .newMessage
+        case .unsupportedCommand:
+            return nil
+        }
+    }
+
+    /// The conversation a private message belongs to. Names are only matched here, when the
+    /// message leaves; everything afterwards compares UUIDs.
+    private func receiver(of message: OutgoingMessage, from key: DraftKey) -> UUID? {
+        guard case .msg(let name, _) = message else { return nil }
+        if case .chat(let peer) = key { return peer }
+        // The server ignores case in names, so this does too.
+        return seenPlayers.first {
+            $0.uuid != server.player.uuid && $0.name.lowercased() == name.lowercased()
+        }?.uuid
+    }
+
+    /// Everyone online or in an event, the latest name of each first.
+    private var seenPlayers: [Player] {
+        online + events.reversed().flatMap { [$0.player, $0.to].compactMap(\.self) }
+    }
+
+    private enum Delivery {
+        case sent, refused, tooLong
+        case wait(seconds: Int?)
+        case failed(Failure)
+    }
+
+    private func deliver(_ message: OutgoingMessage) async -> Delivery {
         let client = client()
-        composer.sending = true
-        composer.sendError = nil
-        defer { composer.sending = false }
+        let outbox = outbox
+        outbox.sending = true
+        defer { outbox.sending = false }
         do {
             switch message {
             case .chat(let text): try await client.sendChat(text)
             case .msg(let to, let text): try await client.sendMsg(to: to, text)
-            case .unsupportedCommand: return
+            case .unsupportedCommand: return .refused
             }
-            // What was typed while waiting stays.
-            if draft == sent { draft = "" }
+            return .sent
         } catch {
-            if refused(error) { return }
-            switch (error as? APIError, message) {
-            case (.unknownPlayer, .msg(let to, _)): composer.sendError = .unknownPlayer(to)
-            case (.tooLong, _): composer.sendError = .tooLong
-            case (.rateLimited, _): composer.sendError = .rateLimited
-            default: composer.sendError = .failed
+            if refused(error) { return .refused }
+            switch error as? APIError {
+            case .rateLimited(let seconds):
+                if let seconds { outbox.availableAt = outbox.now().addingTimeInterval(Double(seconds)) }
+                return .wait(seconds: seconds)
+            case .tooLong: return .tooLong
+            case .unknownPlayer: return .failed(.unknownPlayer)
+            case .badRequest: return .failed(.rejected)
+            default: return .failed(.undelivered)
             }
         }
     }

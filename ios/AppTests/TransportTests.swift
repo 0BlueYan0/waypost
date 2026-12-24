@@ -89,8 +89,8 @@ final class TransportTests: XCTestCase {
         let first = try await LocalServer(response: response(
             "307 Temporary Redirect", ["Location: \(second.url.absoluteString)", "Content-Length: 0"]))
 
-        let (_, status) = try await transport().send(request(first.url))
-        XCTAssertEqual(status, 307)
+        let redirect = try await transport().send(request(first.url))
+        XCTAssertEqual(redirect.status, 307)
         do {
             _ = try await transport().lines(request(first.url))
             XCTFail("a redirect is not a stream")
@@ -125,6 +125,14 @@ final class TransportTests: XCTestCase {
         }
         XCTAssertEqual(lines, ["data: 1"])
         XCTAssertEqual(states.all, [true, false])
+    }
+
+    func testTheReplyCarriesRetryAfter() async throws {
+        let server = try await LocalServer(
+            response: response("429 Too Many Requests", ["Retry-After: 7", "Content-Length: 0"]))
+        let reply = try await transport().send(request(server.url))
+        XCTAssertEqual(reply.status, 429)
+        XCTAssertEqual(reply.retryAfter, 7)
     }
 
     func testARefusedStreamThrowsTheStatusAndBody() async throws {

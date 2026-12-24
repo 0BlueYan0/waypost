@@ -52,24 +52,24 @@ final class FakeTransport: HTTPTransport, @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private var responses: [Result<(Data, Int), any Error>]
+    private var responses: [Result<HTTPReply, any Error>]
     private var connections: [Connection]
     private var recorded: [URLRequest] = []
     private var closedCount = 0
 
-    init(responses: [Result<(Data, Int), any Error>] = [], connections: [Connection] = []) {
+    init(responses: [Result<HTTPReply, any Error>] = [], connections: [Connection] = []) {
         self.responses = responses
         self.connections = connections
     }
 
     convenience init(_ status: Int, _ body: Data = Data()) {
-        self.init(responses: [.success((body, status))])
+        self.init(responses: [.success(HTTPReply(body: body, status: status))])
     }
 
     var requests: [URLRequest] { lock.withLock { recorded } }
     var closed: Int { lock.withLock { closedCount } }
 
-    func send(_ request: URLRequest) async throws -> (Data, Int) {
+    func send(_ request: URLRequest) async throws -> HTTPReply {
         try lock.withLock {
             recorded.append(request)
             return responses.removeFirst()

@@ -46,6 +46,27 @@ struct TimelineTests {
         #expect(copy.lastSeq == 2)
         #expect(copy.lastReadSeq == 1)
     }
+
+    @Test func readsACacheFromBeforeReadMessagesAndLastOnline() throws {
+        let old = Data(#"{"events":[{"seq":3,"time":1,"type":"join"}],"lastSeq":3,"lastReadSeq":2}"#.utf8)
+        let timeline = try JSONDecoder().decode(Timeline.self, from: old)
+        #expect(timeline.events.map(\.seq) == [3])
+        #expect(timeline.lastReadSeq == 2)
+        #expect(timeline.readMessages == nil)
+        #expect(timeline.lastOnline == nil)
+    }
+
+    @Test func cachesReadMessagesAndLastOnline() throws {
+        let sam = try JSONDecoder().decode(
+            Player.self,
+            from: Data(#"{"uuid":"b3a7d0c4-1e62-4f7f-8a35-90c1d2e3f405","name":"Sam"}"#.utf8))
+        var timeline = Timeline()
+        timeline.readMessages = [sam.uuid.uuidString.lowercased(): 4]
+        timeline.lastOnline = [sam]
+        let copy = try JSONDecoder().decode(Timeline.self, from: JSONEncoder().encode(timeline))
+        #expect(copy.readMessages == timeline.readMessages)
+        #expect(copy.lastOnline == [sam])
+    }
 }
 
 struct PairLinkTests {

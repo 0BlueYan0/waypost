@@ -13,7 +13,8 @@ public enum APIError: Error, Equatable, Sendable {
     case unknownPlayer
     case codeExpired
     case tooLong
-    case rateLimited
+    /// How long the server says to wait, from 1 to 60 seconds, when it says so.
+    case rateLimited(retryAfter: Int?)
     case server(status: Int)
     /// The server reported success with something this app cannot read.
     case invalidResponse
@@ -21,6 +22,10 @@ public enum APIError: Error, Equatable, Sendable {
 
     /// What an `HTTPTransport` throws from `lines` when the status is not 200.
     public init(status: Int, body: Data) {
+        self.init(status: status, body: body, retryAfter: nil)
+    }
+
+    init(status: Int, body: Data, retryAfter: Int?) {
         switch status {
         case 400: self = .badRequest
         case 401: self = .unauthorized
@@ -29,7 +34,7 @@ public enum APIError: Error, Equatable, Sendable {
         case 404 where Self.code(in: body) == "unknown_player": self = .unknownPlayer
         case 410: self = .codeExpired
         case 413: self = .tooLong
-        case 429: self = .rateLimited
+        case 429: self = .rateLimited(retryAfter: retryAfter)
         default: self = .server(status: status)
         }
     }
@@ -40,9 +45,30 @@ public enum APIError: Error, Equatable, Sendable {
     }
 }
 
+public struct HTTPReply: Sendable {
+    public let body: Data
+    public let status: Int
+    /// Seconds, from 1 to 60.
+    public let retryAfter: Int?
+
+    public init(body: Data, status: Int, retryAfter: Int? = nil) {
+        self.body = body
+        self.status = status
+        // The send button stays locked this long, so a proxy's large number must not count.
+        self.retryAfter = retryAfter.map { min(max($0, 1), 60) }
+    }
+
+    /// The whole seconds in a `Retry-After` header. A date or anything else is `nil`.
+    public static func seconds(retryAfter header: String?) -> Int? {
+        let text = header?.trimmingCharacters(in: .whitespaces) ?? ""
+        guard text.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+        return Int(text)
+    }
+}
+
 public protocol HTTPTransport: Sendable {
-    /// Returns the body and the status, whatever the status is.
-    func send(_ request: URLRequest) async throws -> (Data, Int)
+    /// Returns the reply, whatever its status is.
+    func send(_ request: URLRequest) async throws -> HTTPReply
     /// The lines of a streaming response. Throws `APIError(status:body:)` unless the status is
     /// 200. Cancelling the reader of the stream has to close the connection.
     func lines(_ request: URLRequest) async throws -> AsyncThrowingStream<String, any Error>
@@ -170,7 +196,7 @@ public struct APIClient: Sendable, CustomStringConvertible, CustomDebugStringCon
     }
 
     private func perform(_ request: URLRequest, expecting expected: Int) async throws -> Data {
-        let response: (Data, Int)
+        let response: HTTPReply
         do {
             response = try await transport.send(request)
         } catch let error as APIError {
@@ -184,10 +210,10 @@ public struct APIClient: Sendable, CustomStringConvertible, CustomDebugStringCon
             // The original error may describe the request, headers included.
             throw APIError.network((error as? URLError)?.code ?? .unknown)
         }
-        let (body, status) = response
-        if status == expected { return body }
+        let status = response.status
+        if status == expected { return response.body }
         if (200..<300).contains(status) { throw APIError.invalidResponse }
-        throw APIError(status: status, body: body)
+        throw APIError(status: status, body: response.body, retryAfter: response.retryAfter)
     }
 
     private func decode<Value: Decodable>(_ type: Value.Type, from data: Data) throws -> Value {

@@ -23,6 +23,22 @@ enum Fixtures {
         )
     }
 
+    static let kai = player("9a2e4c10-3d5b-4a8f-bb21-7e6f5d4c3b2a", "Kai")
+
+    static func msg(
+        _ seq: Int64, from: Player, to: Player, time: Int64? = nil, text: String = "hi"
+    ) -> ServerEvent {
+        decode(
+            ServerEvent.self,
+            #"{"seq":\#(seq),"time":\#(time ?? seq * 1000),"type":"msg","player":{"uuid":"\#(from.uuid)","name":"\#(from.name)"},"to":{"uuid":"\#(to.uuid)","name":"\#(to.name)"},"text":"\#(text)"}"#
+        )
+    }
+
+    static func status(_ online: [Player]) -> String {
+        let players = online.map { #"{"uuid":"\#($0.uuid)","name":"\#($0.name)"}"# }
+        return #"{"server":{"id":"\#(serverID)","name":"S"},"online":[\#(players.joined(separator: ","))]}"#
+    }
+
     static func json(_ event: ServerEvent) -> String {
         String(decoding: try! JSONEncoder().encode(event), as: UTF8.self)
     }
@@ -43,12 +59,12 @@ enum Fixtures {
 /// A server that answers from a table and keeps its streams open until the test ends them.
 final class FakeServer: @unchecked Sendable {
     private let lock = NSLock()
-    private var replies: [String: (Int, String)] = [:]
+    private var replies: [String: (status: Int, body: String, retryAfter: Int?)] = [:]
     private var log: [URLRequest] = []
     private var streams: [AsyncThrowingStream<String, any Error>.Continuation] = []
     private var streamStatus = 200
     private var down = false
-    private var held = false
+    private var held: String?
 
     var requests: [URLRequest] { lock.withLock { log } }
 
@@ -56,18 +72,24 @@ final class FakeServer: @unchecked Sendable {
         requests.filter { $0.httpMethod == method && $0.url?.path.hasSuffix("/" + name) == true }
     }
 
-    func reply(_ method: String, _ name: String, _ status: Int, _ body: String = "") {
-        lock.withLock { replies["\(method) \(name)"] = (status, body) }
+    /// A reply for one `host` wins over the one for every server.
+    func reply(
+        _ method: String, _ name: String, _ status: Int, _ body: String = "",
+        retryAfter: Int? = nil, host: String = ""
+    ) {
+        lock.withLock { replies["\(host) \(method) \(name)"] = (status, body, retryAfter) }
     }
 
     func refuseStreams(with status: Int) { lock.withLock { streamStatus = status } }
 
-    /// Keeps requests waiting until `release`.
-    func hold() { lock.withLock { held = true } }
+    /// Keeps requests of one method, or of all, waiting until `release`.
+    func hold(_ method: String = "") { lock.withLock { held = method } }
 
-    func release() { lock.withLock { held = false } }
+    func release() { lock.withLock { held = nil } }
 
-    var isHeld: Bool { lock.withLock { held } }
+    func isHeld(_ method: String?) -> Bool {
+        lock.withLock { held == "" || (held != nil && held == method) }
+    }
 
     func goOffline() { lock.withLock { down = true } }
 
@@ -96,16 +118,18 @@ final class FakeServer: @unchecked Sendable {
         let server: FakeServer
         let report: @Sendable (Bool) async -> Void
 
-        func send(_ request: URLRequest) async throws -> (Data, Int) {
-            let reply: (Int, String)? = try server.lock.withLock {
+        func send(_ request: URLRequest) async throws -> HTTPReply {
+            let reply: (status: Int, body: String, retryAfter: Int?)? = try server.lock.withLock {
                 server.log.append(request)
                 if server.down { throw URLError(.notConnectedToInternet) }
                 let name = request.url?.lastPathComponent ?? ""
-                return server.replies["\(request.httpMethod ?? "") \(name)"]
+                let key = "\(request.httpMethod ?? "") \(name)"
+                return server.replies["\(request.url?.host ?? "") \(key)"] ?? server.replies[" \(key)"]
             }
-            while server.isHeld { try await Task.sleep(for: .milliseconds(10)) }
+            while server.isHeld(request.httpMethod) { try await Task.sleep(for: .milliseconds(10)) }
             guard let reply else { throw URLError(.badServerResponse) }
-            return (Data(reply.1.utf8), reply.0)
+            return HTTPReply(
+                body: Data(reply.body.utf8), status: reply.status, retryAfter: reply.retryAfter)
         }
 
         func lines(_ request: URLRequest) async throws -> AsyncThrowingStream<String, any Error> {

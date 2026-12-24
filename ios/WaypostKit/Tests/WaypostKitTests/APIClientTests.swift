@@ -28,11 +28,11 @@ struct RequestTests {
 
     @Test func eachCallUsesItsMethodPathAndToken() async throws {
         let transport = FakeTransport(responses: [
-            .success((try Samples.data("events-response.json"), 200)),
-            .success((try Samples.data("events-response.json"), 200)),
-            .success((Data(), 202)),
-            .success((Data(), 202)),
-            .success((Data(), 204)),
+            .success(HTTPReply(body: try Samples.data("events-response.json"), status: 200)),
+            .success(HTTPReply(body: try Samples.data("events-response.json"), status: 200)),
+            .success(HTTPReply(body: Data(), status: 202)),
+            .success(HTTPReply(body: Data(), status: 202)),
+            .success(HTTPReply(body: Data(), status: 204)),
         ])
         let client = client(transport)
         _ = try await client.events(before: 8, limit: 20)
@@ -80,6 +80,19 @@ struct ErrorTests {
     func unexpectedAnswersBecomeTypedErrors(status: Int, body: String, expected: APIError) async {
         let client = client(FakeTransport(status, Data(body.utf8)))
         await #expect(throws: expected) { try await client.sendChat("hi") }
+    }
+
+    @Test(arguments: [
+        (nil, nil), ("7", 7), (" 7 ", 7), ("0", 1), ("60", 60), ("600", 60), ("", nil), ("-3", nil),
+        ("+3", nil), ("1.5", nil), ("\u{FF17}", nil), ("Wed, 21 Oct 2026 07:28:00 GMT", nil),
+    ] as [(String?, Int?)])
+    func retryAfterIsWholeSecondsFromOneToSixty(header: String?, expected: Int?) async {
+        let reply = HTTPReply(
+            body: Data(), status: 429, retryAfter: HTTPReply.seconds(retryAfter: header))
+        let client = client(FakeTransport(responses: [.success(reply)]))
+        await #expect(throws: APIError.rateLimited(retryAfter: expected)) {
+            try await client.sendChat("hi")
+        }
     }
 
     @Test(arguments: ["", "[]", #"{"events":1}"#, #"{"events":null}"#])
@@ -193,6 +206,15 @@ struct StreamTests {
         #expect(result.error == expected)
         #expect(transport.requests.count == 1)
         #expect(sleeps.durations.isEmpty)
+    }
+
+    /// The server has too many streams open at times, which passes.
+    @Test func aRateLimitedStreamIsRetried() async {
+        let transport = FakeTransport(connections: [
+            .fail(APIError(status: 429, body: Data())), .lines([eventLine(1)]),
+        ])
+        let result = await collect(transport, after: 0)
+        #expect(result.seqs == [1])
     }
 
     @Test(.timeLimit(.minutes(1))) func cancellingClosesTheConnection() async throws {

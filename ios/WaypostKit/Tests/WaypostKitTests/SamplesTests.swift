@@ -76,7 +76,7 @@ struct SamplesTests {
             "error-unknown-player.json": (404, .unknownPlayer),
             "error-code-expired.json": (410, .codeExpired),
             "error-too-long.json": (413, .tooLong),
-            "error-rate-limited.json": (429, .rateLimited),
+            "error-rate-limited.json": (429, .rateLimited(retryAfter: nil)),
         ]
         let (status, expected) = try #require(cases[name], "no expectation for \(name)")
         let client = APIClient(

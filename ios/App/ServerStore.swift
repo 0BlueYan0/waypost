@@ -18,7 +18,10 @@ final class ServerStore {
     /// The pairing form asked for by a link or a button.
     var pairing: PairPrefill?
     /// Kept while the app runs.
-    private var composers: [UUID: Composer] = [:]
+    private var outboxes: [UUID: Outbox] = [:]
+    /// The server limits failed pairings for everyone, so the wait is for one address.
+    private var pairWait: (address: String, until: Date)?
+    private let now: () -> Date
 
     private let directory: URL
     private let tokens: any TokenStore
@@ -31,7 +34,11 @@ final class ServerStore {
         var selected: UUID?
     }
 
-    init(directory: URL, tokens: any TokenStore, makeTransport: @escaping TransportFactory) {
+    init(
+        directory: URL, tokens: any TokenStore, makeTransport: @escaping TransportFactory,
+        now: @escaping () -> Date = { Date() }
+    ) {
+        self.now = now
         self.directory = directory
         self.tokens = tokens
         self.makeTransport = makeTransport
@@ -64,7 +71,13 @@ final class ServerStore {
     /// Adds the server, or replaces the token and address of one already here.
     func pair(base: URL, code: String, deviceName: String) async throws {
         let client = APIClient(baseURL: base, token: nil, transport: makeTransport { _ in })
-        let result = try await client.pair(code: code, deviceName: deviceName)
+        let result: PairResult
+        do {
+            result = try await client.pair(code: code, deviceName: deviceName)
+        } catch APIError.rateLimited(let seconds?) {
+            pairWait = (Self.key(base), now().addingTimeInterval(Double(seconds)))
+            throw APIError.rateLimited(retryAfter: seconds)
+        }
         let server = SavedServer(
             id: result.server.id, name: result.server.name, address: base, player: result.player)
         try tokens.set(result.token, for: server.id)
@@ -75,7 +88,7 @@ final class ServerStore {
             // Another account must not read the private messages of the previous one.
             if servers[index].player.uuid != server.player.uuid {
                 deleteCache(server.id)
-                composers[server.id] = nil
+                outboxes[server.id] = nil
             }
             servers[index] = server
         } else {
@@ -95,7 +108,7 @@ final class ServerStore {
             model = nil
         }
         servers.removeAll { $0.id == id }
-        composers[id] = nil
+        outboxes[id] = nil
         tokens.remove(for: id)
         deleteCache(id)
         if model == nil, let next = servers.first { show(next) }
@@ -103,6 +116,57 @@ final class ServerStore {
         // Best effort: the server may be gone, which must not keep it in the list.
         let client = APIClient(baseURL: server.address, token: token, transport: makeTransport { _ in })
         try? await client.unpair()
+    }
+
+    /// Whole seconds until pairing with `address` can work again.
+    func pairSecondsLeft(for address: URL) -> Int {
+        guard let pairWait, pairWait.address == Self.key(address) else { return 0 }
+        return Outbox.seconds(until: pairWait.until, from: now())
+    }
+
+    /// The same server, however its address is written.
+    private static func key(_ address: URL) -> String {
+        var parts = URLComponents(url: address, resolvingAgainstBaseURL: true) ?? URLComponents()
+        parts.scheme = parts.scheme?.lowercased()
+        parts.host = parts.host?.lowercased()
+        while parts.path.hasSuffix("/") { parts.path.removeLast() }
+        return parts.string ?? address.absoluteString
+    }
+
+    /// The servers not on screen that answer now, for the lamps of the server menu. A server that
+    /// turns this device away does not count, and nothing here touches the current connection.
+    func reachableServers(timeout: Duration = .seconds(5)) async -> Set<UUID> {
+        let others = servers.filter { $0.id != model?.server.id }.compactMap { server in
+            tokens.token(for: server.id).map { token in
+                let client = APIClient(
+                    baseURL: server.address, token: token, transport: makeTransport { _ in })
+                return (server.id, client)
+            }
+        }
+        return await withTaskGroup(of: UUID?.self) { group in
+            for (id, client) in others {
+                group.addTask { await Self.answers(client, within: timeout) ? id : nil }
+            }
+            var found: Set<UUID> = []
+            for await id in group {
+                if let id { found.insert(id) }
+            }
+            return found
+        }
+    }
+
+    private nonisolated static func answers(_ client: APIClient, within timeout: Duration) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask { (try? await client.status()) != nil }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+                return false
+            }
+            let first = await group.next() ?? false
+            // Ends the request, or the sleep.
+            group.cancelAll()
+            return first
+        }
     }
 
     private var list: URL { directory.appending(path: "servers.json") }
@@ -116,11 +180,11 @@ final class ServerStore {
     }
 
     private func show(_ server: SavedServer) {
-        let composer = composers[server.id] ?? Composer()
-        composers[server.id] = composer
+        let outbox = outboxes[server.id] ?? Outbox(now: now)
+        outboxes[server.id] = outbox
         let model = TimelineModel(
             server: server, token: tokens.token(for: server.id), cache: cache(server.id),
-            makeTransport: makeTransport, composer: composer)
+            makeTransport: makeTransport, outbox: outbox)
         model.onServerName = { [weak self] name in self?.rename(server.id, to: name) }
         self.model = model
         if active { model.start() }

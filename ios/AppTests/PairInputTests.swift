@@ -18,7 +18,7 @@ final class PairInputTests: XCTestCase {
 
     func testFailuresAreToldApart() {
         XCTAssertEqual(PairFailure(APIError.codeExpired), .codeExpired)
-        XCTAssertEqual(PairFailure(APIError.rateLimited), .rateLimited)
+        XCTAssertEqual(PairFailure(APIError.rateLimited(retryAfter: 9)), .rateLimited)
         XCTAssertEqual(PairFailure(APIError.network(.timedOut)), .unreachable)
     }
 }

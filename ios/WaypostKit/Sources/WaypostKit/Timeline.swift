@@ -9,6 +9,10 @@ public struct Timeline: Codable, Sendable {
     /// The highest `seq` seen, which is where the stream resumes.
     public var lastSeq: Int64 = 0
     public var lastReadSeq: Int64 = 0
+    /// How far each conversation was read, by the other player's lowercase UUID.
+    public var readMessages: [String: Int64]?
+    /// Who was in the game when the server last said, to show while it cannot be reached.
+    public var lastOnline: [Player]?
 
     public init() {}
 

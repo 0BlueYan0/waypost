@@ -31,9 +31,12 @@ final class URLSessionTransport: HTTPTransport {
         session.finishTasksAndInvalidate()
     }
 
-    func send(_ request: URLRequest) async throws -> (Data, Int) {
+    func send(_ request: URLRequest) async throws -> HTTPReply {
         let (data, response) = try await session.data(for: request)
-        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+        let http = response as? HTTPURLResponse
+        return HTTPReply(
+            body: data, status: http?.statusCode ?? 0,
+            retryAfter: HTTPReply.seconds(retryAfter: http?.value(forHTTPHeaderField: "Retry-After")))
     }
 
     func lines(_ request: URLRequest) async throws -> AsyncThrowingStream<String, any Error> {

@@ -3,11 +3,45 @@ import XCTest
 
 @testable import Waypost
 
+extension XCTestCase {
+    /// Runs `call` while the server holds its requests, checks how many of one kind went out, and
+    /// lets everything go.
+    @MainActor
+    fileprivate func whileHeld(
+        _ server: FakeServer, _ method: String, _ name: String, count: Int,
+        file: StaticString, line: UInt, _ call: @escaping @MainActor () async -> Void
+    ) async {
+        let second = Task { await call() }
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(server.requests(method, name).count, count, file: file, line: line)
+        server.release()
+        await second.value
+    }
+}
+
+/// The time the tests move by hand.
+final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var date = Date(timeIntervalSince1970: 1_000_000)
+
+    var now: Date { lock.withLock { date } }
+    func advance(_ seconds: TimeInterval) { lock.withLock { date += seconds } }
+}
+
 @MainActor
 final class TimelineModelTests: XCTestCase {
     private let server = FakeServer()
+
+    private func whileHeld(
+        _ method: String, _ name: String, count: Int, file: StaticString = #filePath,
+        line: UInt = #line, _ call: @escaping @MainActor () async -> Void
+    ) async {
+        await whileHeld(server, method, name, count: count, file: file, line: line, call)
+    }
+
     private var folder: URL!
     private var now = Date(timeIntervalSince1970: 1_000_000)
+    private let clock = TestClock()
 
     override func setUp() async throws {
         folder = temporaryFolder()
@@ -21,9 +55,12 @@ final class TimelineModelTests: XCTestCase {
         let saved = SavedServer(
             id: UUID(uuidString: Fixtures.serverID)!, name: "S", address: Fixtures.base,
             player: Fixtures.alex)
-        return TimelineModel(
+        let model = TimelineModel(
             server: saved, token: "secret", cache: folder.appending(path: "t.json"),
-            makeTransport: server.transport)
+            makeTransport: server.transport, outbox: Outbox(now: { self.clock.now }))
+        // Most tests are about the timeline, which is read while its screen is shown.
+        model.screen = .feed
+        return model
     }
 
     private func connected() async -> TimelineModel {
@@ -106,6 +143,17 @@ final class TimelineModelTests: XCTestCase {
         server.push("data: " + Fixtures.json(Fixtures.event(6)))
         try? await Task.sleep(for: .milliseconds(300))
         model.stop()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cache.path))
+    }
+
+    /// The cache is already gone when the old model of a replaced pairing is discarded.
+    func testDiscardingWritesNothing() async {
+        let model = await connected()
+        await waitFor("events") { model.events.count == 2 }
+        let cache = folder.appending(path: "t.json")
+        try? FileManager.default.removeItem(at: cache)
+        model.discard()
+        model.screen = .other
         XCTAssertFalse(FileManager.default.fileExists(atPath: cache.path))
     }
 
@@ -329,7 +377,7 @@ final class TimelineModelTests: XCTestCase {
     func testOnlyAnUnfilteredListLoadsByItself() async {
         let model = await connected()
         XCTAssertTrue(model.loadsByItself)
-        model.hidden = [.chat]
+        model.filter = .chat
         XCTAssertFalse(model.loadsByItself)
     }
 
@@ -345,20 +393,603 @@ final class TimelineModelTests: XCTestCase {
         let sending = Task { await model.send() }
         await waitFor("sending") { model.sending }
         model.draft = "first and more"
-        await model.send()
-        server.release()
+        await whileHeld("POST", "chat", count: 2) { await model.send() }
         await sending.value
         XCTAssertEqual(model.draft, "first and more")
         XCTAssertEqual(server.requests("POST", "chat").count, 2)
     }
 
-    func testAnUnknownPlayerIsNamedAndTheTextStays() async {
+    // MARK: Unread
+
+    private func cached() throws -> Timeline {
+        try JSONDecoder().decode(
+            Timeline.self, from: Data(contentsOf: folder.appending(path: "t.json")))
+    }
+
+    /// Connected with the home screen shown and event 1 read.
+    private func atHome() async throws -> TimelineModel {
+        try writeCache([Fixtures.event(1, time: nowMs)], read: 1)
+        server.reply("GET", "events", 200, Fixtures.page([Fixtures.event(1, time: nowMs)]))
+        let model = model()
+        model.screen = .other
+        model.start()
+        await waitFor("online") { model.link == .online && !server.requests("GET", "stream").isEmpty }
+        return model
+    }
+
+    private func arrive(_ events: [ServerEvent], at model: TimelineModel) async {
+        for event in events { server.push("data: " + Fixtures.json(event)) }
+        await waitFor("events") { model.events.last?.seq == events.last?.seq }
+    }
+
+    func testWhatArrivesOnTheHomeScreenIsNewOnTheFeed() async throws {
+        let model = try await atHome()
+        await arrive([Fixtures.event(2, time: nowMs), Fixtures.event(3, time: nowMs)], at: model)
+        XCTAssertEqual(model.feedUnread, 2)
+        XCTAssertEqual(try cached().lastReadSeq, 1)
+        model.screen = .feed
+        XCTAssertEqual(kinds(model), ["day", "1", "new", "2", "3"])
+        XCTAssertEqual(model.feedUnread, 0)
+        XCTAssertEqual(try cached().lastReadSeq, 3)
+    }
+
+    func testWhatArrivesWhileTheFeedIsOpenIsNotNew() async throws {
+        let model = try await atHome()
+        model.screen = .feed
+        await arrive([Fixtures.event(2, time: nowMs)], at: model)
+        XCTAssertEqual(model.feedUnread, 0)
+        XCTAssertEqual(kinds(model), ["day", "1", "2"])
+        model.screen = .other
+        await arrive([Fixtures.event(3, time: nowMs)], at: model)
+        XCTAssertEqual(model.feedUnread, 1)
+        model.screen = .feed
+        XCTAssertEqual(kinds(model), ["day", "1", "2", "new", "3"])
+    }
+
+    /// Still in the batch of 100 milliseconds when the screen changes.
+    func testWhatWasSeenJustBeforeLeavingTheFeedIsRead() async throws {
+        let model = try await atHome()
+        model.screen = .feed
+        server.push("data: " + Fixtures.json(Fixtures.event(2, time: nowMs)))
+        try await Task.sleep(for: .milliseconds(20))
+        model.screen = .other
+        await waitFor("event") { model.events.last?.seq == 2 }
+        XCTAssertEqual(model.feedUnread, 0)
+    }
+
+    private func leaveAndReturn(_ model: TimelineModel, missing event: ServerEvent) async {
+        model.stop()
+        server.reply("GET", "events", 200, Fixtures.page([event]))
+        model.start()
+        await waitFor("online") { model.link == .online && server.requests("GET", "stream").count == 2 }
+        await arrive([event], at: model)
+    }
+
+    func testWhatWasMissedInTheBackgroundIsNewOnAnOpenFeed() async throws {
+        let model = try await atHome()
+        model.screen = .feed
+        await leaveAndReturn(model, missing: Fixtures.event(2, time: nowMs))
+        XCTAssertEqual(kinds(model), ["day", "1", "new", "2"])
+        XCTAssertEqual(model.feedUnread, 0)
+    }
+
+    func testWhatWasMissedInTheBackgroundIsNewWhenTheFeedOpensLater() async throws {
+        let model = try await atHome()
+        await leaveAndReturn(model, missing: Fixtures.event(2, time: nowMs))
+        XCTAssertEqual(model.feedUnread, 1)
+        model.screen = .feed
+        XCTAssertEqual(kinds(model), ["day", "1", "new", "2"])
+    }
+
+    func testNothingIsReadWhileTheAppIsNotInFront() throws {
+        try writeCache([Fixtures.event(1), Fixtures.event(2)], read: 1)
+        let model = model()
+        XCTAssertEqual(model.screen, .feed)
+        XCTAssertEqual(model.feedUnread, 1)
+    }
+
+    func testTheFirstPageAfterPairingIsRead() async {
+        let model = model()
+        model.screen = .other
+        model.start()
+        await waitFor("events") { model.events.count == 2 }
+        XCTAssertEqual(model.feedUnread, 0)
+    }
+
+    func testOwnEventsAreNeverUnread() async throws {
+        let model = try await atHome()
+        let own = try JSONDecoder().decode(ServerEvent.self, from: Data(
+            #"{"seq":2,"time":0,"type":"chat","player":{"uuid":"\#(Fixtures.alex.uuid)","name":"Alex"},"text":"me"}"#.utf8))
+        await arrive([own, Fixtures.msg(3, from: Fixtures.alex, to: Fixtures.sam)], at: model)
+        XCTAssertEqual(model.feedUnread, 0)
+        XCTAssertEqual(model.unread(from: Fixtures.sam.uuid), 0)
+    }
+
+    func testPrivateMessagesAreReadByOpeningTheirChat() async throws {
+        let model = try await atHome()
+        let (alex, sam, kai) = (Fixtures.alex, Fixtures.sam, Fixtures.kai)
+        await arrive(
+            [Fixtures.msg(2, from: sam, to: alex), Fixtures.msg(3, from: kai, to: alex),
+             Fixtures.msg(4, from: sam, to: alex)], at: model)
+        XCTAssertEqual(model.unread(from: sam.uuid), 2)
+        XCTAssertEqual(model.unread(from: kai.uuid), 1)
+        XCTAssertEqual(model.feedUnread, 3)
+
+        model.screen = .chat(sam.uuid)
+        XCTAssertEqual(model.unread(from: sam.uuid), 0)
+        XCTAssertEqual(model.unread(from: kai.uuid), 1)
+        XCTAssertEqual(model.feedUnread, 1)
+        await arrive([Fixtures.msg(5, from: sam, to: alex)], at: model)
+        XCTAssertEqual(model.unread(from: sam.uuid), 0)
+        XCTAssertEqual(try cached().readMessages, [sam.uuid.uuidString.lowercased(): 5])
+
+        model.screen = .feed
+        XCTAssertEqual(model.unread(from: kai.uuid), 0)
+    }
+
+    func testAChatIsNotReadInTheBackground() async throws {
+        let model = try await atHome()
+        await arrive([Fixtures.msg(2, from: Fixtures.sam, to: Fixtures.alex)], at: model)
+        model.stop()
+        model.screen = .chat(Fixtures.sam.uuid)
+        XCTAssertEqual(model.unread(from: Fixtures.sam.uuid), 1)
+        XCTAssertNil(try cached().readMessages)
+    }
+
+    func testOpeningTheFeedWhileCatchingUpReadsWhatWasMissed() async throws {
+        let model = try await atHome()
+        model.stop()
+        let missed = [Fixtures.event(2, time: nowMs), Fixtures.event(3, time: nowMs)]
+        server.reply("GET", "events", 200, Fixtures.page(missed))
+        model.start()
+        await waitFor("stream") { server.requests("GET", "stream").count == 2 }
+        // Opened before the stream has brought any of it.
+        model.screen = .feed
+        await arrive(missed, at: model)
+        XCTAssertEqual(kinds(model), ["day", "1", "new", "2", "3"])
+    }
+
+    func testWhatIsStillInTheBatchWhenTheAppLeavesIsRead() async throws {
+        let model = try await atHome()
+        model.screen = .feed
+        server.push("data: " + Fixtures.json(Fixtures.event(2, time: nowMs)))
+        try await Task.sleep(for: .milliseconds(20))
+        model.stop()
+        XCTAssertEqual(try cached().lastSeq, 2)
+        XCTAssertEqual(try cached().lastReadSeq, 2)
+    }
+
+    func testAChatOpenOnReturnIsRead() async throws {
+        let model = try await atHome()
+        model.screen = .chat(Fixtures.sam.uuid)
+        await leaveAndReturn(model, missing: Fixtures.msg(2, from: Fixtures.sam, to: Fixtures.alex))
+        XCTAssertEqual(model.unread(from: Fixtures.sam.uuid), 0)
+    }
+
+    // MARK: Conversations
+
+    private func seqs(_ items: [ThreadItem]) -> [Int64] {
+        items.compactMap { if case .event(let event) = $0 { event.seq } else { nil } }
+    }
+
+    func testAPrivateMessageOnlyShowsInItsOwnConversation() throws {
+        let (alex, sam, kai) = (Fixtures.alex, Fixtures.sam, Fixtures.kai)
+        try writeCache(
+            [Fixtures.msg(1, from: sam, to: alex), Fixtures.msg(2, from: alex, to: kai),
+             // The server never sends this one here. It must not show even so.
+             Fixtures.msg(3, from: kai, to: sam), Fixtures.event(4)], read: 0)
+        let model = model()
+        XCTAssertEqual(seqs(model.thread(with: sam.uuid)), [1])
+        XCTAssertEqual(seqs(model.thread(with: kai.uuid)), [2])
+        XCTAssertEqual(seqs(model.thread(with: alex.uuid)), [])
+    }
+
+    func testARenamedPlayerKeepsOneConversation() throws {
+        let renamed = Fixtures.player(Fixtures.sam.uuid.uuidString, "Sammy")
+        try writeCache(
+            [Fixtures.msg(1, from: Fixtures.sam, to: Fixtures.alex),
+             Fixtures.msg(2, from: renamed, to: Fixtures.alex)], read: 0)
+        let model = model()
+        XCTAssertEqual(seqs(model.thread(with: renamed.uuid)), [1, 2])
+        XCTAssertEqual(model.contacts.map(\.player.name), ["Sammy"])
+    }
+
+    func testContactsAreThoseOnlineAndThoseWrittenWithTheLatestFirst() async throws {
+        let (alex, sam, kai) = (Fixtures.alex, Fixtures.sam, Fixtures.kai)
+        let mia = Fixtures.player("5b1d9e70-2c4a-4f36-9a58-0d7c6b5a4e3f", "Mia")
+        try writeCache([Fixtures.msg(1, from: mia, to: alex), Fixtures.msg(2, from: alex, to: kai)], read: 0)
+        server.reply("GET", "status", 200, Fixtures.status([alex, sam, kai]))
+        let model = await connected()
+        await waitFor("online") { model.online.count == 3 }
+        XCTAssertEqual(model.contacts.map(\.player.name), ["Kai", "Mia", "Sam"])
+        XCTAssertEqual(model.contacts.map(\.online), [true, false, true])
+        XCTAssertNil(model.contacts[2].last)
+    }
+
+    func testTheLastActivityIsNeverChatOrAPrivateMessage() throws {
+        try writeCache(
+            [Fixtures.event(1, "join"), Fixtures.event(2), Fixtures.msg(3, from: Fixtures.sam, to: Fixtures.alex)],
+            read: 0)
+        XCTAssertEqual(model().lastActivity?.seq, 1)
+    }
+
+    // MARK: Who is online
+
+    func testTheLastKnownPlayersStayWhileOfflineAndAfterARestart() async {
+        let model = await connected()
+        await waitFor("online") { model.online.map(\.name) == ["Sam"] }
+        server.goOffline()
+        server.dropStreams()
+        await waitFor("offline") { model.link == .offline }
+        XCTAssertEqual(model.online.map(\.name), ["Sam"])
+        model.stop()
+        XCTAssertEqual(self.model().online.map(\.name), ["Sam"])
+    }
+
+    // MARK: Failed messages
+
+    private func failedTexts(_ model: TimelineModel) -> [OutgoingMessage] {
+        model.outbox.failed.map(\.message)
+    }
+
+    func testAFailedMessageLeavesTheFieldAndCanBeSentAgain() async {
+        server.reply("POST", "chat", 500)
+        let model = await connected()
+        model.filter = .death
+        model.draft = "hello"
+        await model.send()
+        XCTAssertEqual(model.draft, "")
+        XCTAssertEqual(model.filter, .all)
+        XCTAssertEqual(failedTexts(model), [.chat("hello")])
+
+        server.reply("POST", "chat", 202)
+        let id = model.outbox.failed[0].id
+        server.hold()
+        let first = Task { await model.retry(id) }
+        await waitFor("sending") { model.sending }
+        await whileHeld("POST", "chat", count: 2) { await model.retry(id) }
+        await first.value
+        XCTAssertEqual(server.requests("POST", "chat").count, 2)
+        XCTAssertTrue(model.outbox.failed.isEmpty)
+        // It comes back on the stream, so the app adds no copy.
+        XCTAssertEqual(model.events.map(\.seq), [4, 5])
+    }
+
+    func testAMessageThatFailsAgainStaysOnce() async {
+        server.reply("POST", "chat", 500)
+        let model = await connected()
+        model.draft = "hello"
+        await model.send()
+        await model.retry(model.outbox.failed[0].id)
+        XCTAssertEqual(failedTexts(model), [.chat("hello")])
+    }
+
+    func testTextTypedWhileASendFailsStays() async {
+        server.reply("POST", "chat", 500)
+        let model = await connected()
+        model.draft = "first"
+        server.hold()
+        let sending = Task { await model.send() }
+        await waitFor("sending") { model.sending }
+        model.draft = "second"
+        server.release()
+        await sending.value
+        XCTAssertEqual(model.draft, "second")
+        XCTAssertEqual(failedTexts(model), [.chat("first")])
+    }
+
+    func testAFailedPrivateMessageShowsAtTheEndOfItsConversation() async throws {
+        try writeCache([Fixtures.msg(1, from: Fixtures.sam, to: Fixtures.alex)], read: 1)
+        server.reply("POST", "msg", 500)
+        let model = await connected()
+        // Typed on the feed with a name, and matched to the player whatever the case.
+        model.draft = "/msg sam hi"
+        await model.send()
+        XCTAssertEqual(model.outbox.failed.map(\.peer), [Fixtures.sam.uuid])
+        let thread = model.thread(with: Fixtures.sam.uuid)
+        XCTAssertEqual(thread.count, 2)
+        guard case .failed = thread.last else { return XCTFail("the failed one is last") }
+        XCTAssertEqual(model.thread(with: Fixtures.kai.uuid).count, 0)
+    }
+
+    func testAnUnknownPlayerCanOnlyBeCorrectedUnlessTheyWroteBefore() async throws {
+        try writeCache([Fixtures.msg(1, from: Fixtures.sam, to: Fixtures.alex)], read: 1)
         server.reply("POST", "msg", 404, #"{"error":"unknown_player"}"#)
         let model = await connected()
-        model.draft = "/msg Nobody hi"
+        await model.send(.msg(to: "Sam", text: "hi"), from: .chat(Fixtures.sam.uuid))
+        await model.send(.msg(to: "Nobody", text: "yo"), from: .newMessage)
+        let failed = model.outbox.failed
+        XCTAssertEqual(failed.map(\.failure), [.unknownPlayer, .unknownPlayer])
+        XCTAssertEqual(failed.map(\.origin), [.chat(Fixtures.sam.uuid), .newMessage])
+        XCTAssertEqual(failed.map(\.peer), [Fixtures.sam.uuid, nil])
+        XCTAssertTrue(model.retries(failed[0], in: .chat(Fixtures.sam.uuid)))
+        XCTAssertFalse(model.retries(failed[0], in: .feed))
+        XCTAssertFalse(model.retries(failed[1], in: .newMessage))
+
+        XCTAssertEqual(model.edit(failed[1].id, in: .newMessage), .newMessage)
+        XCTAssertEqual(model.outbox.newRecipient, "Nobody")
+        XCTAssertEqual(model.outbox.draft(for: .newMessage), "yo")
+        XCTAssertEqual(model.edit(failed[0].id, in: .feed), .feed)
+        XCTAssertEqual(model.draft, "/msg Sam hi")
+        XCTAssertTrue(model.outbox.failed.isEmpty)
+    }
+
+    func testSomeoneWhoOnlyHasAFailedMessageIsAContact() async throws {
+        try writeCache([Fixtures.event(1)], read: 1)
+        server.reply("GET", "status", 200, Fixtures.status([]))
+        server.reply("POST", "msg", 500)
+        let model = await connected()
+        await model.send(.msg(to: "Sam", text: "hi"), from: .newMessage)
+        XCTAssertEqual(model.contacts.map(\.player.uuid), [Fixtures.sam.uuid])
+    }
+
+    func testAMessageToYourOwnNameOpensNoConversation() async {
+        server.reply("POST", "msg", 400, #"{"error":"bad_request"}"#)
+        server.reply("GET", "status", 200, Fixtures.status([Fixtures.alex]))
+        let model = await connected()
+        await waitFor("online") { !model.online.isEmpty }
+        await model.send(.msg(to: "Alex", text: "me"), from: .feed)
+        XCTAssertEqual(model.outbox.failed.map(\.peer), [nil])
+        XCTAssertTrue(model.contacts.isEmpty)
+    }
+
+    func testAMessageBeingSentAgainCannotBeEdited() async {
+        server.reply("POST", "chat", 500)
+        let model = await connected()
+        await model.send(.chat("hello"), from: .feed)
+        let id = model.outbox.failed[0].id
+        server.reply("POST", "chat", 202)
+        server.hold("POST")
+        let retrying = Task { await model.retry(id) }
+        await waitFor("sending") { model.sending }
+        XCTAssertNil(model.edit(id, in: .feed))
+        XCTAssertEqual(model.draft, "")
+        server.release()
+        await retrying.value
+        XCTAssertTrue(model.outbox.failed.isEmpty)
+    }
+
+    func testARetryToldToWaitWithoutSecondsSaysSo() async {
+        server.reply("POST", "msg", 500)
+        let model = await connected()
+        await model.send(.msg(to: "Sam", text: "hi"), from: .chat(Fixtures.sam.uuid))
+        server.reply("POST", "msg", 429)
+        await model.retry(model.outbox.failed[0].id)
+        XCTAssertEqual(model.outbox.rejection(for: .feed), .rateLimited)
+        XCTAssertEqual(model.outbox.rejection(for: .chat(Fixtures.sam.uuid)), .rateLimited)
+        server.reply("POST", "msg", 202)
+        await model.retry(model.outbox.failed[0].id)
+        XCTAssertNil(model.outbox.rejection(for: .feed))
+        XCTAssertNil(model.outbox.rejection(for: .chat(Fixtures.sam.uuid)))
+    }
+
+    // MARK: What cannot be sent again
+
+    func testAMessageTheServerRejectsCanOnlyBeCorrected() async {
+        server.reply("POST", "chat", 400, #"{"error":"bad_request"}"#)
+        let model = await connected()
+        await model.send(.chat("hello"), from: .feed)
+        XCTAssertEqual(model.outbox.failed.map { model.retries($0, in: .feed) }, [false])
+    }
+
+    func testARetryThatIsRejectedCanOnlyBeCorrected() async {
+        server.reply("POST", "chat", 500)
+        let model = await connected()
+        await model.send(.chat("hello"), from: .feed)
+        server.reply("POST", "chat", 400, #"{"error":"bad_request"}"#)
+        await model.retry(model.outbox.failed[0].id)
+        XCTAssertEqual(model.outbox.failed.map { model.retries($0, in: .feed) }, [false])
+    }
+
+    func testAnEmptyMessageCannotBeSent() async {
+        let model = await connected()
+        for message: OutgoingMessage in [
+            .chat(" \n"), .msg(to: "Sam", text: "  "), .msg(to: "", text: "x"), .msg(to: " ", text: "x"),
+        ] {
+            XCTAssertFalse(model.canSend(message), "\(message)")
+            await model.send(message, from: .newMessage)
+        }
+        XCTAssertTrue(server.requests("POST", "chat").isEmpty)
+        XCTAssertTrue(server.requests("POST", "msg").isEmpty)
+    }
+
+    func testARetryToldToWaitMarksWhereItCameFrom() async {
+        server.reply("POST", "msg", 500)
+        let model = await connected()
+        await model.send(.msg(to: "Nobody", text: "hi"), from: .newMessage)
+        server.reply("POST", "msg", 429)
+        await model.retry(model.outbox.failed[0].id)
+        XCTAssertEqual(model.outbox.rejection(for: .newMessage), .rateLimited)
+    }
+
+    // MARK: The answer that got lost
+
+    /// This player's message coming back from the server.
+    private func echo(
+        _ seq: Int64, _ text: String, to: Player? = nil, from: Player = Fixtures.alex,
+        source: String = "app"
+    ) -> ServerEvent {
+        var fields: [String: Any] = [
+            "seq": seq, "time": nowMs, "type": to == nil ? "chat" : "msg", "text": text,
+            "source": source,
+            "player": ["uuid": from.uuid.uuidString, "name": from.name],
+        ]
+        if let to { fields["to"] = ["uuid": to.uuid.uuidString, "name": to.name] }
+        return try! JSONDecoder().decode(
+            ServerEvent.self, from: JSONSerialization.data(withJSONObject: fields))
+    }
+
+    private func failing(_ messages: OutgoingMessage...) async throws -> TimelineModel {
+        server.reply("POST", "chat", 500)
+        server.reply("POST", "msg", 500)
+        let model = try await atHome()
+        for message in messages { await model.send(message, from: .feed) }
+        XCTAssertEqual(model.outbox.failed.count, messages.count)
+        return model
+    }
+
+    func testAnEchoRemovesOneBubble() async throws {
+        let model = try await failing(.chat("hi"), .chat("hi"))
+        await arrive([echo(2, "hi")], at: model)
+        XCTAssertEqual(model.outbox.failed.count, 1)
+        // The same event again, as after a reconnect.
+        await arrive([echo(2, "hi")], at: model)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(model.outbox.failed.count, 1)
+    }
+
+    /// The server takes out line breaks, control characters and the section sign.
+    func testAnEchoIsComparedAsTheServerCleanedIt() async throws {
+        let model = try await failing(.chat("a§b\nc\u{7}d\u{2028}e\u{85}f"))
+        await arrive([echo(2, "abcdef")], at: model)
+        XCTAssertTrue(model.outbox.failed.isEmpty)
+    }
+
+    func testOnlyTheMatchingEchoRemovesABubble() async throws {
+        let (sam, kai) = (Fixtures.sam, Fixtures.kai)
+        let model = try await failing(.msg(to: "Sam", text: "hi"))
+        await arrive(
+            [echo(2, "hi"), echo(3, "hi", to: kai), echo(4, "ho", to: sam),
+             echo(5, "hi", to: sam, source: "game"), echo(6, "hi", to: Fixtures.alex, from: sam)],
+            at: model)
+        XCTAssertEqual(model.outbox.failed.count, 1)
+        await arrive([echo(7, "hi", to: sam)], at: model)
+        XCTAssertTrue(model.outbox.failed.isEmpty)
+    }
+
+    func testAnEarlierEventWithTheSameTextKeepsTheBubble() async throws {
+        try writeCache([echo(1, "hi")], read: 1)
+        server.reply("POST", "chat", 500)
+        let model = await connected()
+        await model.send(.chat("hi"), from: .feed)
+        await arrive([echo(2, "other")], at: model)
+        XCTAssertEqual(model.outbox.failed.count, 1)
+    }
+
+    func testARejectedMessageIsNotRemovedByAnEcho() async throws {
+        server.reply("POST", "chat", 400, #"{"error":"bad_request"}"#)
+        let model = try await atHome()
+        await model.send(.chat("hi"), from: .feed)
+        await arrive([echo(2, "hi")], at: model)
+        XCTAssertEqual(model.outbox.failed.count, 1)
+    }
+
+    func testAnEchoThatArrivesBeforeTheFailureLeavesNoBubble() async throws {
+        server.reply("POST", "chat", 500)
+        let model = try await atHome()
+        model.draft = "hi"
+        server.hold("POST")
+        let sending = Task { await model.send() }
+        await waitFor("request") { !server.requests("POST", "chat").isEmpty }
+        await arrive([echo(2, "hi")], at: model)
+        server.release()
+        await sending.value
+        XCTAssertTrue(model.outbox.failed.isEmpty)
+        XCTAssertEqual(model.draft, "")
+    }
+
+    func testAnEchoWhileSendingAgainRemovesTheBubble() async throws {
+        let model = try await failing(.chat("hi"))
+        server.hold("POST")
+        let retrying = Task { await model.retry(model.outbox.failed[0].id) }
+        await waitFor("request") { server.requests("POST", "chat").count == 2 }
+        await arrive([echo(2, "hi")], at: model)
+        XCTAssertTrue(model.outbox.failed.isEmpty)
+        server.release()
+        await retrying.value
+        XCTAssertTrue(model.outbox.failed.isEmpty)
+    }
+
+    func testAnEventThatRemovedABubbleDoesNotRemoveTheNextOne() async throws {
+        let model = try await failing(.chat("hi"))
+        server.hold("POST")
+        let sending = Task { await model.send(.chat("hi"), from: .feed) }
+        await waitFor("request") { server.requests("POST", "chat").count == 2 }
+        await arrive([echo(2, "hi")], at: model)
+        server.release()
+        await sending.value
+        XCTAssertEqual(model.outbox.failed.count, 1)
+    }
+
+    func testAClockSetBackDoesNotLockForMoreThanAMinute() async {
+        server.reply("POST", "chat", 429, retryAfter: 8)
+        let model = await connected()
+        await model.send(.chat("hi"), from: .feed)
+        clock.advance(-3600)
+        XCTAssertEqual(model.outbox.secondsLeft, 60)
+    }
+
+    func testEachConversationKeepsItsDraft() async {
+        let model = await connected()
+        model.draft = "for the feed"
+        model.outbox.setDraft("for Sam", for: .chat(Fixtures.sam.uuid))
+        model.outbox.setDraft("for someone new", for: .newMessage)
+        await model.send(.msg(to: "Sam", text: "for Sam"), from: .chat(Fixtures.sam.uuid))
+        XCTAssertEqual(model.outbox.draft(for: .chat(Fixtures.sam.uuid)), "")
+        XCTAssertEqual(model.outbox.draft(for: .chat(Fixtures.kai.uuid)), "")
+        XCTAssertEqual(model.outbox.draft(for: .newMessage), "for someone new")
+        XCTAssertEqual(model.draft, "for the feed")
+    }
+
+    func testOneMessageIsSentAtATime() async {
+        let model = await connected()
+        server.hold()
+        let first = Task { await model.send(.chat("a"), from: .feed) }
+        await waitFor("sending") { model.sending }
+        await whileHeld("POST", "msg", count: 0) {
+            await model.send(.msg(to: "Sam", text: "b"), from: .chat(Fixtures.sam.uuid))
+        }
+        await first.value
+    }
+
+    // MARK: Waiting
+
+    func testAWaitKeepsTheTextAndLocksSendingUntilItIsOver() async {
+        server.reply("POST", "chat", 429, retryAfter: 8)
+        let model = await connected()
+        model.filter = .chat
+        model.draft = "hello"
         await model.send()
-        XCTAssertEqual(model.sendError, .unknownPlayer("Nobody"))
-        XCTAssertEqual(model.draft, "/msg Nobody hi")
+        XCTAssertEqual(model.draft, "hello")
+        XCTAssertEqual(model.filter, .chat)
+        XCTAssertTrue(model.outbox.failed.isEmpty)
+        XCTAssertNil(model.outbox.rejection(for: .feed))
+        XCTAssertEqual(model.outbox.secondsLeft, 8)
+        XCTAssertFalse(model.canSend)
+        clock.advance(7.5)
+        XCTAssertEqual(model.outbox.secondsLeft, 1)
+        await model.send()
+        XCTAssertEqual(server.requests("POST", "chat").count, 1)
+        clock.advance(0.5)
+        XCTAssertEqual(model.outbox.secondsLeft, 0)
+        XCTAssertTrue(model.canSend)
+    }
+
+    func testAWaitWithoutSecondsDoesNotLock() async {
+        server.reply("POST", "chat", 429)
+        let model = await connected()
+        model.draft = "hello"
+        await model.send()
+        XCTAssertEqual(model.outbox.rejection(for: .feed), .rateLimited)
+        XCTAssertNil(model.outbox.rejection(for: .newMessage))
+        XCTAssertEqual(model.outbox.secondsLeft, 0)
+        XCTAssertTrue(model.canSend)
+        model.draft = "hello!"
+        XCTAssertNil(model.outbox.rejection(for: .feed))
+    }
+
+    func testARetryWaitsToo() async {
+        server.reply("POST", "chat", 500)
+        let model = await connected()
+        model.draft = "hello"
+        await model.send()
+        server.reply("POST", "chat", 429, retryAfter: 3)
+        let id = model.outbox.failed[0].id
+        await model.retry(id)
+        await model.retry(id)
+        XCTAssertEqual(server.requests("POST", "chat").count, 2)
+        XCTAssertEqual(failedTexts(model), [.chat("hello")])
+        XCTAssertEqual(model.outbox.secondsLeft, 3)
     }
 
     func testNothingIsSentWhileOfflineOrTooLong() async {
@@ -397,11 +1028,11 @@ final class TimelineLogicTests: XCTestCase {
     }
 
     private func rows(
-        _ events: [ServerEvent], hidden: Set<EventCategory> = [], after: Int64? = nil,
+        _ events: [ServerEvent], filter: EventFilter = .all, after: Int64? = nil,
         upTo: Int64 = .max
     ) -> [String] {
         let new = TimelineLogic.firstNew(events, after: after, upTo: upTo)
-        return kinds(TimelineLogic.rows(events, hidden: hidden, firstNew: new, upTo: upTo, calendar: utc))
+        return kinds(TimelineLogic.rows(events, filter: filter, firstNew: new, upTo: upTo, calendar: utc))
     }
 
     func testMergeSortsAndDropsDuplicates() {
@@ -414,7 +1045,7 @@ final class TimelineLogicTests: XCTestCase {
         let day: Int64 = 86_400_000
         let events = [Fixtures.event(1, time: 0), Fixtures.event(2, time: 1), Fixtures.event(3, time: day)]
         XCTAssertEqual(rows(events), ["day", "1", "2", "day", "3"])
-        XCTAssertEqual(Set(TimelineLogic.rows(events, hidden: [], firstNew: nil, upTo: 0, calendar: utc).map(\.id)).count, 5)
+        XCTAssertEqual(Set(TimelineLogic.rows(events, filter: .all, firstNew: nil, upTo: 0, calendar: utc).map(\.id)).count, 5)
     }
 
     func testTheDividerStandsBeforeWhatWasMissed() {
@@ -431,13 +1062,19 @@ final class TimelineLogicTests: XCTestCase {
 
     func testTheDividerStandsBeforeTheNextEventThatIsShown() {
         let events = [Fixtures.event(1), Fixtures.event(2, "join"), Fixtures.event(3)]
-        XCTAssertEqual(rows(events, hidden: [.presence], after: 1), ["day", "1", "new", "3"])
-        XCTAssertEqual(rows(events, hidden: [.presence], after: 1, upTo: 2), ["day", "1", "3"])
+        XCTAssertEqual(rows(events, filter: .chat, after: 1), ["day", "1", "new", "3"])
+        XCTAssertEqual(rows(events, filter: .chat, after: 1, upTo: 2), ["day", "1", "3"])
     }
 
-    func testHiddenKindsAreLeftOut() {
-        let events = [Fixtures.event(1), Fixtures.event(2, "join"), Fixtures.event(3, "msg")]
-        XCTAssertEqual(rows(events, hidden: [.presence, .chat]), ["day", "3"])
+    func testEachFilterShowsItsKindsOnly() {
+        let types = [
+            "chat", "msg", "advancement", "quest", "death", "join", "leave", "server_start", "server_stop",
+        ]
+        let events = types.enumerated().map { Fixtures.event(Int64($0.offset + 1), $0.element) }
+        let shown = EventFilter.allCases.map { rows(events, filter: $0).filter { $0 != "day" } }
+        XCTAssertEqual(shown, [
+            (1...9).map(String.init), ["1"], ["2"], ["3", "4"], ["5"], ["6", "7"], ["8", "9"],
+        ])
     }
 
     func testPrefillKeepsWhatWasTyped() {
@@ -462,6 +1099,14 @@ final class TimelineLogicTests: XCTestCase {
 @MainActor
 final class ServerStoreTests: XCTestCase {
     private let server = FakeServer()
+
+    private func whileHeld(
+        _ method: String, _ name: String, count: Int, file: StaticString = #filePath,
+        line: UInt = #line, _ call: @escaping @MainActor () async -> Void
+    ) async {
+        await whileHeld(server, method, name, count: count, file: file, line: line, call)
+    }
+
     private let tokens = MemoryTokenStore()
     private var folder: URL!
     private var id: UUID { UUID(uuidString: Fixtures.serverID)! }
@@ -471,8 +1116,12 @@ final class ServerStoreTests: XCTestCase {
         server.reply("DELETE", "device", 204)
     }
 
+    private let clock = TestClock()
+
     private func store() -> ServerStore {
-        ServerStore(directory: folder, tokens: tokens, makeTransport: server.transport)
+        ServerStore(
+            directory: folder, tokens: tokens, makeTransport: server.transport,
+            now: { [clock] in clock.now })
     }
 
     private func pair(_ store: ServerStore, token: String, player: Player = Fixtures.alex, base: URL = Fixtures.base) async throws {
@@ -591,8 +1240,8 @@ final class ServerStoreTests: XCTestCase {
         return store
     }
 
-    func testAFailureAfterSwitchingIsShownOnItsOwnServer() async throws {
-        let store = try await twoServers(chatStatus: 429)
+    func testAFailedMessageStaysWithItsServer() async throws {
+        let store = try await twoServers(chatStatus: 500)
         let first = try XCTUnwrap(store.model)
         first.draft = "once"
         server.hold()
@@ -601,10 +1250,9 @@ final class ServerStoreTests: XCTestCase {
         store.select(UUID(uuidString: otherID)!)
         server.release()
         await sending.value
-        XCTAssertNil(store.model?.sendError)
+        XCTAssertEqual(store.model?.outbox.failed.count, 0)
         store.select(id)
-        XCTAssertEqual(store.model?.sendError, .rateLimited)
-        XCTAssertEqual(store.model?.draft, "once")
+        XCTAssertEqual(store.model?.outbox.failed.map(\.message), [.chat("once")])
         store.setActive(false)
     }
 
@@ -612,17 +1260,143 @@ final class ServerStoreTests: XCTestCase {
         let store = try await twoServers(chatStatus: 202)
         let first = try XCTUnwrap(store.model)
         first.draft = "once"
-        server.hold()
+        server.hold("POST")
         let sending = Task { await first.send() }
         await waitFor("sending") { first.sending }
         store.select(UUID(uuidString: otherID)!)
         store.select(id)
+        await waitFor("online") { store.model?.link == .online }
         XCTAssertEqual(store.model?.draft, "once")
         XCTAssertEqual(store.model?.sending, true)
-        server.release()
+        await whileHeld("POST", "chat", count: 1) { await store.model?.send() }
         await sending.value
         XCTAssertEqual(store.model?.draft, "")
+        XCTAssertEqual(server.requests("POST", "chat").count, 1)
         store.setActive(false)
+    }
+
+    func testARetryStillRunningAfterSwitchingIsNotSentTwice() async throws {
+        let store = try await twoServers(chatStatus: 500)
+        store.model?.draft = "once"
+        await store.model?.send()
+        server.reply("POST", "chat", 202)
+        let first = try XCTUnwrap(store.model)
+        let message = try XCTUnwrap(first.outbox.failed.first)
+        server.hold("POST")
+        let retrying = Task { await first.retry(message.id) }
+        await waitFor("sending") { first.sending }
+        store.select(UUID(uuidString: otherID)!)
+        store.select(id)
+        await waitFor("online") { store.model?.link == .online }
+        await whileHeld("POST", "chat", count: 2) { await store.model?.retry(message.id) }
+        await retrying.value
+        XCTAssertEqual(server.requests("POST", "chat").count, 2)
+        XCTAssertEqual(store.model?.outbox.failed.count, 0)
+        store.setActive(false)
+    }
+
+    /// Read marks, a failed message and drafts for the server on screen.
+    private func leaveTraces(_ store: ServerStore) async throws {
+        store.setActive(true)
+        await waitFor("online") { store.model?.link == .online }
+        store.model?.screen = .chat(Fixtures.sam.uuid)
+        server.reply("POST", "chat", 500)
+        await store.model?.send(.chat("lost"), from: .feed)
+        store.model?.outbox.setDraft("half", for: .chat(Fixtures.sam.uuid))
+        store.model?.outbox.setDraft("new", for: .newMessage)
+        store.model?.outbox.newRecipient = "Sam"
+    }
+
+    private func assertNoTraces(_ store: ServerStore, line: UInt = #line) {
+        XCTAssertEqual(store.model?.outbox.failed.count, 0, line: line)
+        XCTAssertEqual(store.model?.outbox.draft(for: .chat(Fixtures.sam.uuid)), "", line: line)
+        XCTAssertEqual(store.model?.outbox.draft(for: .newMessage), "", line: line)
+        XCTAssertEqual(store.model?.outbox.newRecipient, "", line: line)
+    }
+
+    func testAnotherPlayerGetsNothingOfTheOldOne() async throws {
+        server.reply("GET", "events", 200, Fixtures.page([Fixtures.msg(1, from: Fixtures.sam, to: Fixtures.alex)]))
+        server.reply("GET", "status", 200, Fixtures.status([]))
+        let store = store()
+        try await pair(store, token: "one")
+        try await leaveTraces(store)
+        store.setActive(false)
+        try await pair(store, token: "two", player: Fixtures.kai)
+        assertNoTraces(store)
+        XCTAssertEqual(store.model?.feedUnread, 0)
+        XCTAssertEqual(store.model?.events.count, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cache.path))
+    }
+
+    func testRemovingForgetsWhatWasNotSent() async throws {
+        server.reply("GET", "events", 200, Fixtures.page([]))
+        server.reply("GET", "status", 200, Fixtures.status([]))
+        let store = store()
+        try await pair(store, token: "one")
+        try await leaveTraces(store)
+        store.setActive(false)
+        await store.remove(id)
+        try await pair(store, token: "two")
+        assertNoTraces(store)
+    }
+
+    // MARK: Waiting to pair
+
+    func testTheWaitToPairBelongsToOneAddress() async throws {
+        let store = store()
+        server.reply("POST", "pair", 429, retryAfter: 30)
+        try? await store.pair(base: Fixtures.base, code: "ABCD2345", deviceName: "Test phone")
+        XCTAssertEqual(store.pairSecondsLeft(for: Fixtures.base), 30)
+        clock.advance(-3600)
+        XCTAssertEqual(store.pairSecondsLeft(for: Fixtures.base), 60)
+        clock.advance(3600)
+        XCTAssertEqual(store.pairSecondsLeft(for: URL(string: "HTTPS://A.example/")!), 30)
+        XCTAssertEqual(store.pairSecondsLeft(for: URL(string: "https://b.example")!), 0)
+        XCTAssertEqual(store.pairSecondsLeft(for: URL(string: "https://a.example/mc")!), 0)
+        clock.advance(30)
+        XCTAssertEqual(store.pairSecondsLeft(for: Fixtures.base), 0)
+    }
+
+    // MARK: Which servers answer
+
+    private func threeServers() async throws -> ServerStore {
+        let store = store()
+        for (index, host) in ["a", "b", "c"].enumerated() {
+            let server = index == 0 ? Fixtures.serverID : "1e8a6a1f-6b4c-4e3f-8c2d-7a1b4c2d3e4\(index)"
+            self.server.reply("POST", "pair", 200, Fixtures.pairResponse(token: "token-\(host)", server: server))
+            try await store.pair(
+                base: URL(string: "https://\(host).example")!, code: "ABCD2345", deviceName: "Test phone")
+        }
+        store.select(id)
+        return store
+    }
+
+    func testOnlyOtherServersThatAnswerAreReachable() async throws {
+        let store = try await threeServers()
+        let others = store.servers.filter { $0.id != id }.map(\.id)
+        server.reply("GET", "status", 200, Fixtures.status([]), host: "b.example")
+        server.reply("GET", "status", 401, host: "c.example")
+        let link = store.model?.link
+        let reachable = await store.reachableServers()
+        XCTAssertEqual(reachable, [others[0]])
+        XCTAssertEqual(store.model?.link, link)
+        XCTAssertEqual(
+            Set(server.requests("GET", "status").map {
+                "\($0.url?.host ?? "") \($0.value(forHTTPHeaderField: "Authorization") ?? "")"
+            }),
+            ["b.example Bearer token-b", "c.example Bearer token-c"])
+        server.reply("GET", "status", 403, host: "b.example")
+        let after = await store.reachableServers()
+        XCTAssertEqual(after, [])
+    }
+
+    func testAServerThatDoesNotAnswerInTimeIsNotReachable() async throws {
+        let store = try await threeServers()
+        server.reply("GET", "status", 200, Fixtures.status([]))
+        server.hold()
+        let reachable = await store.reachableServers(timeout: .milliseconds(100))
+        server.release()
+        XCTAssertEqual(reachable, [])
     }
 
     func testTheCacheIsLeftOutOfBackups() async throws {

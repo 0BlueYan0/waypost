@@ -94,19 +94,19 @@ private struct SampleTransport: HTTPTransport {
     let server: SampleServer
     let report: @Sendable (Bool) async -> Void
 
-    func send(_ request: URLRequest) async throws -> (Data, Int) {
+    func send(_ request: URLRequest) async throws -> HTTPReply {
         if server.offline { throw URLError(.notConnectedToInternet) }
         switch (request.httpMethod ?? "", request.url?.lastPathComponent ?? "") {
-        case ("POST", "pair"): return (SampleServer.data("pair-response.json"), 200)
-        case ("GET", "status"): return (SampleServer.data("status-response.json"), 200)
+        case ("POST", "pair"): return HTTPReply(body: SampleServer.data("pair-response.json"), status: 200)
+        case ("GET", "status"): return HTTPReply(body: SampleServer.data("status-response.json"), status: 200)
         case ("GET", "events"):
             let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
             let before = query.first { $0.name == "before" }?.value.flatMap(Int64.init) ?? .max
             let page = server.events.filter { $0.seq < before }.suffix(50).reversed()
             let body = try JSONEncoder().encode(["events": Array(page)])
-            return (body, 200)
-        case ("DELETE", _): return (Data(), 204)
-        default: return (Data(), 202)
+            return HTTPReply(body: body, status: 200)
+        case ("DELETE", _): return HTTPReply(body: Data(), status: 204)
+        default: return HTTPReply(body: Data(), status: 202)
         }
     }
 

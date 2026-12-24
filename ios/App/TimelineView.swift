@@ -29,6 +29,7 @@ struct ActivityView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { toolbar }
         }
+        .onAppear { model.screen = .feed }
         .sheet(isPresented: $showingPlayers) {
             PlayersSheet(players: model.online, me: model.server.player, pick: pick)
         }
@@ -194,9 +195,9 @@ struct ActivityView: View {
         }
         ToolbarItem(placement: .topBarTrailing) { status }
         ToolbarItem(placement: .topBarTrailing) {
-            Menu("Filter", systemImage: model.hidden.isEmpty ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill") {
-                ForEach(EventCategory.allCases, id: \.self) { category in
-                    Toggle(category.title, isOn: shown(category))
+            Menu("Filter", systemImage: model.filter == .all ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill") {
+                ForEach(EventFilter.allCases.filter { $0 != .all }, id: \.self) { filter in
+                    Toggle(filter.title, isOn: shows(filter))
                 }
             }
         }
@@ -227,21 +228,25 @@ struct ActivityView: View {
         }
     }
 
-    private func shown(_ category: EventCategory) -> Binding<Bool> {
+    /// Turning the chosen one off goes back to everything.
+    private func shows(_ filter: EventFilter) -> Binding<Bool> {
         Binding(
-            get: { !model.hidden.contains(category) },
-            set: { if $0 { model.hidden.remove(category) } else { model.hidden.insert(category) } })
+            get: { model.filter == filter },
+            set: { model.filter = $0 ? filter : .all })
     }
 }
 
-extension EventCategory {
+extension EventFilter {
     var title: LocalizedStringKey {
         switch self {
+        // Not an item of the menu.
+        case .all: "Filter"
         case .chat: "Chat"
         case .privateMessage: "Private messages"
         case .presence: "Joins and leaves"
         case .death: "Deaths"
         case .progress: "Advancements"
+        case .server: "Server"
         }
     }
 }
