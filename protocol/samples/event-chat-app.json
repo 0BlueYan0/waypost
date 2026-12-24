@@ -1,0 +1,11 @@
+{
+  "seq": 6,
+  "time": 1798089340000,
+  "type": "chat",
+  "player": {
+    "uuid": "6f1c2f5e-8f0b-4c55-9d1e-2b7a4c0d9e11",
+    "name": "Alex"
+  },
+  "text": "Almost home",
+  "source": "app"
+}

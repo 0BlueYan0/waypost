@@ -1,0 +1,41 @@
+plugins {
+    id 'java-library'
+}
+
+group = 'io.github.blueyan0.waypost'
+version = mod_version
+
+repositories {
+    mavenCentral()
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(21)
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    // Minecraft 1.18.2 and 1.20.1 run on Java 17.
+    options.release = 17
+}
+
+dependencies {
+    // Minecraft ships both. These are the oldest versions among the supported ones.
+    compileOnly 'com.google.code.gson:gson:2.8.9'
+    compileOnly 'org.slf4j:slf4j-api:1.7.36'
+
+    testImplementation 'com.google.code.gson:gson:2.8.9'
+    testImplementation 'org.slf4j:slf4j-simple:1.7.36'
+    testImplementation platform('org.junit:junit-bom:6.1.3')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+    def samples = rootProject.file('protocol/samples')
+    def sources = file('src/main/java')
+    inputs.dir(samples)
+    systemProperty 'waypost.samples', samples.path
+    systemProperty 'waypost.sources', sources.path
+}

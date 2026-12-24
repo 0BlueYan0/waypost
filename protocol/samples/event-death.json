@@ -1,0 +1,15 @@
+{
+  "seq": 4,
+  "time": 1798089120000,
+  "type": "death",
+  "player": {
+    "uuid": "b3a7d0c4-1e62-4f7f-8a35-90c1d2e3f405",
+    "name": "Sam"
+  },
+  "text": "Sam was blown up by Creeper",
+  "key": "death.attack.explosion.player",
+  "args": [
+    "Sam",
+    "Creeper"
+  ]
+}

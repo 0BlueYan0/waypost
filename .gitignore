@@ -1,0 +1,26 @@
+# Local notes and AI assistant files
+/docs/
+/.herdr-work/
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+.claude/
+.cursor/
+*.plan.md
+evals/rules/
+
+# Build output
+.gradle/
+build/
+run/
+out/
+.build/
+*.xcodeproj/
+DerivedData/
+node_modules/
+
+# Editors and system files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

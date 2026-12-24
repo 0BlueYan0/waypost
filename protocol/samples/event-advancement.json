@@ -1,0 +1,11 @@
+{
+  "seq": 3,
+  "time": 1798089001000,
+  "type": "advancement",
+  "player": {
+    "uuid": "6f1c2f5e-8f0b-4c55-9d1e-2b7a4c0d9e11",
+    "name": "Alex"
+  },
+  "text": "Acquire Hardware",
+  "key": "advancements.story.smelt_iron.title"
+}

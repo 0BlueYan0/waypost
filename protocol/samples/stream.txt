@@ -1,0 +1,6 @@
+data: {"seq":8,"time":1798089720000,"type":"msg","player":{"uuid":"b3a7d0c4-1e62-4f7f-8a35-90c1d2e3f405","name":"Sam"},"to":{"uuid":"6f1c2f5e-8f0b-4c55-9d1e-2b7a4c0d9e11","name":"Alex"},"text":"你要上線嗎","source":"game"}
+
+: ping
+
+data: {"seq":9,"time":1798089840000,"type":"leave","player":{"uuid":"6f1c2f5e-8f0b-4c55-9d1e-2b7a4c0d9e11","name":"Alex"}}
+

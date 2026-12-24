@@ -1,0 +1,80 @@
+# Waypost protocol, version 1
+
+How the phone apps talk to the server mod. `samples/` has one file for every message. The tests of the mod and of each app read those files, so a change here has to keep all of them working.
+
+## Requests
+
+Everything is JSON in UTF-8 over HTTPS. Paths start with `/api/v1`, except the pairing page. They come after the public address, which may have a path of its own: `https://a.example/x` becomes `https://a.example/x/api/v1/status`. Every request except pairing needs `Authorization: Bearer <token>`.
+
+| Method and path | Request | Response |
+|---|---|---|
+| `GET /pair/{link}` | | HTML page with a QR code and the pairing code |
+| `POST /api/v1/pair` | `pair-request` | `200` `pair-response` |
+| `GET /api/v1/status` | | `200` `status-response` |
+| `GET /api/v1/events?before=<seq>&limit=<1..200>` | | `200` `events-response`, newest first |
+| `GET /api/v1/stream?after=<seq>` | | `200` `text/event-stream`, see `stream.txt` |
+| `POST /api/v1/chat` | `chat-request` | `202` |
+| `POST /api/v1/msg` | `msg-request`, `to` is a player name | `202` |
+| `DELETE /api/v1/device` | | `204`, the token stops working |
+
+- `before` returns events with a `seq` lower than the given one. Without it, the response starts at the newest event and includes it.
+- `limit` defaults to 50. A value outside 1 to 200 is a `bad_request`.
+- `after` returns events with a `seq` higher than the given one. It defaults to 0, which sends everything the server still has. An app that connects for the first time should load `events` first and pass the highest `seq` it got.
+- `deviceName` is required and has 1 to 64 characters, otherwise the answer is `bad_request`.
+
+`server.id` is a UUID the server creates on its first start and then keeps, so apps can recognize a server after its name or address changes. `server.name` is for display. `online` lists the players in the game right now, not people using the app.
+
+The QR code contains `waypost://pair?u=<public address>&c=<code>`, with the address percent-encoded. A code has 8 characters from `23456789ABCDEFGHJKMNPQRSTUVWXYZ`, works once and expires after 5 minutes. Case, spaces and hyphens in a typed code are ignored.
+
+## Events
+
+| Field | Meaning |
+|---|---|
+| `seq` | Increases with every event. Gaps are normal: private messages between other players use numbers too |
+| `time` | Milliseconds since 1970 |
+| `type` | See below |
+| `player` | Who it is about, `{uuid, name}` |
+| `to` | Receiver of a `msg` |
+| `text` | What to show. Game text is in English |
+| `key`, `args` | Minecraft translation key of `text` and its arguments, for apps that translate it |
+| `source` | `game` or `app` |
+
+| `type` | Fields besides `seq`, `time` and `type` |
+|---|---|
+| `join`, `leave` | `player` |
+| `death` | `player`, `text`, `key`, `args` |
+| `advancement` | `player`, `text` (the title), and if the title is translatable `key` and `args` |
+| `quest` | `player`, `text`. Reserved, not sent yet |
+| `chat` | `player`, `text`, `source` |
+| `msg` | `player`, `to`, `text`, `source` |
+| `server_start`, `server_stop` | |
+
+Fields without a value are left out, including `args` when there are no arguments. Readers must ignore fields and event types they do not know.
+
+A `msg` is only ever sent to its sender and its receiver.
+
+Messages sent from the app come back as events like any other, so apps should not add their own copy. The server removes line breaks and `§` from them first, then checks the length. A message with nothing left but spaces is a `bad_request`.
+
+## Stream
+
+The server first sends the stored events after `after`, then new ones as they happen. Each event is one `data:` line holding the whole JSON object. A `: ping` comment arrives every 15 seconds. To resume, reconnect with the `seq` of the last event received.
+
+The server closes the stream within 15 seconds after the device is revoked, or the player is banned or taken off the whitelist. Reconnecting then returns 401 or 403.
+
+## Errors
+
+The body is `{"error": "<code>"}`.
+
+| Status | Code | Meaning |
+|---|---|---|
+| 400 | `bad_request` | Missing or invalid input |
+| 401 | `unauthorized` | No token, or it was revoked. Pair again |
+| 403 | `not_allowed` | The player is banned or not on the whitelist |
+| 404 | `unknown_player` | Nobody with that name is online or has paired |
+| 410 | `code_expired` | The pairing code is wrong, used or expired |
+| 413 | `too_long` | The message is longer than 256 characters, or the request is larger than 16 KB |
+| 429 | `rate_limited` | Too many requests, or 64 streams are already open |
+
+Lengths are counted in UTF-16 code units, like Minecraft does: `length()` in Java and Kotlin, `utf16.count` in Swift.
+
+Each device can send 5 messages in 10 seconds. The whole server accepts 10 failed pairing attempts a minute.

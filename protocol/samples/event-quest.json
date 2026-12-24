@@ -1,0 +1,10 @@
+{
+  "seq": 7,
+  "time": 1798089600000,
+  "type": "quest",
+  "player": {
+    "uuid": "6f1c2f5e-8f0b-4c55-9d1e-2b7a4c0d9e11",
+    "name": "Alex"
+  },
+  "text": "First Machine"
+}

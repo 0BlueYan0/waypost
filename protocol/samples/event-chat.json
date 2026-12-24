@@ -1,0 +1,11 @@
+{
+  "seq": 5,
+  "time": 1798089300000,
+  "type": "chat",
+  "player": {
+    "uuid": "b3a7d0c4-1e62-4f7f-8a35-90c1d2e3f405",
+    "name": "Sam"
+  },
+  "text": "等我撿東西 \"right\" back",
+  "source": "game"
+}

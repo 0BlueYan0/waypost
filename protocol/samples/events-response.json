@@ -1,0 +1,41 @@
+{
+  "events": [
+    {
+      "seq": 8,
+      "time": 1798089720000,
+      "type": "msg",
+      "player": {
+        "uuid": "b3a7d0c4-1e62-4f7f-8a35-90c1d2e3f405",
+        "name": "Sam"
+      },
+      "to": {
+        "uuid": "6f1c2f5e-8f0b-4c55-9d1e-2b7a4c0d9e11",
+        "name": "Alex"
+      },
+      "text": "你要上線嗎",
+      "source": "game"
+    },
+    {
+      "seq": 6,
+      "time": 1798089340000,
+      "type": "chat",
+      "player": {
+        "uuid": "6f1c2f5e-8f0b-4c55-9d1e-2b7a4c0d9e11",
+        "name": "Alex"
+      },
+      "text": "Almost home",
+      "source": "app"
+    },
+    {
+      "seq": 5,
+      "time": 1798089300000,
+      "type": "chat",
+      "player": {
+        "uuid": "b3a7d0c4-1e62-4f7f-8a35-90c1d2e3f405",
+        "name": "Sam"
+      },
+      "text": "等我撿東西 \"right\" back",
+      "source": "game"
+    }
+  ]
+}
