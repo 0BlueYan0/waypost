@@ -1,0 +1,25 @@
+import Foundation
+
+/// The cached events of one server.
+public struct Timeline: Codable, Sendable {
+    private static let capacity = 2000
+
+    /// Oldest first, at most 2,000.
+    public private(set) var events: [ServerEvent] = []
+    /// The highest `seq` seen, which is where the stream resumes.
+    public var lastSeq: Int64 = 0
+    public var lastReadSeq: Int64 = 0
+
+    public init() {}
+
+    /// Takes events in any order, including ones already here.
+    public mutating func merge(_ new: [ServerEvent]) {
+        guard !new.isEmpty else { return }
+        var bySeq = Dictionary(events.map { ($0.seq, $0) }, uniquingKeysWith: { _, last in last })
+        for event in new {
+            bySeq[event.seq] = event
+            lastSeq = max(lastSeq, event.seq)
+        }
+        events = Array(bySeq.values.sorted { $0.seq < $1.seq }.suffix(Self.capacity))
+    }
+}
