@@ -166,7 +166,11 @@ async function call(token, method, route, body) {
   });
   const text = await response.text();
   const type = response.headers.get('content-type') ?? '';
-  return { status: response.status, body: type.includes('json') && text ? JSON.parse(text) : text };
+  return {
+    status: response.status,
+    retryAfter: response.headers.get('retry-after'),
+    body: type.includes('json') && text ? JSON.parse(text) : text,
+  };
 }
 
 const links = [];
@@ -365,6 +369,13 @@ async function main() {
   const c = await pair('BotC');
   const phoneC = follow(c);
   await phoneC.ready;
+  // A phone that has not sent anything yet, so exactly its sixth message is one too many.
+  const burst = [];
+  for (let i = 1; i <= 6; i++) burst.push(await call(c, 'POST', '/api/v1/chat', { text: `burst ${i}` }));
+  check('five messages at once are accepted', burst.slice(0, 5).every((r) => r.status === 202), burst);
+  const wait = Number(burst[5].retryAfter);
+  check('the sixth is told how many seconds to wait', burst[5].status === 429 && Number.isInteger(wait) && wait >= 1 && wait <= 10, burst[5]);
+  await sleep(1500);
   clear();
   await say('BotB', '/msg BotA game-secret');
   check('the game still delivers /msg', containing(bots.BotA, 'game-secret').length === 1 && containing(bots.BotB, 'game-secret').length === 1);

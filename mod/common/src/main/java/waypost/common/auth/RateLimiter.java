@@ -43,6 +43,20 @@ public final class RateLimiter {
         return used(key, now) < max;
     }
 
+    /**
+     * Seconds until the key has a use again, for telling a caller that was just refused. Rounded up,
+     * and at least 1, as a use may have become free since the refusal.
+     */
+    public synchronized long secondsUntilFree(String key) {
+        long now = clock.millis();
+        if (used(key, now) < max) {
+            return 1;
+        }
+        // Uses are in the order they were taken, so the first one expires first.
+        long left = uses.get(key).getFirst() + window - now;
+        return (left + 999) / 1000;
+    }
+
     synchronized int trackedKeys() {
         return uses.size();
     }

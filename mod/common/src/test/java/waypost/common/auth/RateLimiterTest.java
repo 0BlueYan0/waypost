@@ -111,6 +111,40 @@ class RateLimiterTest {
     }
 
     @Test
+    void theWaitIsUntilTheOldestUseExpiresRoundedUp() {
+        use("a", 1);
+        clock.advance(3_000);
+        use("a", 4);
+        assertEquals(7, limiter.secondsUntilFree("a"));
+        clock.advance(1);
+        assertEquals(7, limiter.secondsUntilFree("a"));
+        clock.advance(999);
+        assertEquals(6, limiter.secondsUntilFree("a"));
+        clock.advance(5_999);
+        assertEquals(1, limiter.secondsUntilFree("a"));
+        clock.advance(1);
+        assertTrue(limiter.tryAcquire("a"));
+    }
+
+    /** A use may have become free since the refusal; the header must still ask for a wait. */
+    @Test
+    void theWaitIsAtLeastOneSecond() {
+        assertEquals(1, limiter.secondsUntilFree("a"));
+        use("a", 5);
+        clock.advance(10_000);
+        assertEquals(1, limiter.secondsUntilFree("a"));
+    }
+
+    @Test
+    void clockSetBackDoesNotGiveALongWait() {
+        use("a", 5);
+        clock.advance(-3_600_000);
+        assertEquals(1, limiter.secondsUntilFree("a"));
+        use("a", 5);
+        assertEquals(10, limiter.secondsUntilFree("a"));
+    }
+
+    @Test
     void parallelCallersGetExactlyTheQuota() throws Exception {
         ExecutorService threads = Executors.newFixedThreadPool(3);
         try {

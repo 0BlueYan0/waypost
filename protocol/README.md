@@ -82,3 +82,5 @@ The body is `{"error": "<code>"}`.
 Lengths are counted in UTF-16 code units, like Minecraft does: `length()` in Java and Kotlin, `utf16.count` in Swift.
 
 Each device can send 5 messages in 10 seconds. The whole server accepts 10 failed pairing attempts a minute.
+
+A `429` from one of these two limits has a `Retry-After` header: the whole number of seconds, at least 1, until that limit has room for one more. A `429` without it, such as for too many open streams or pairings at once, means that the time is not known.

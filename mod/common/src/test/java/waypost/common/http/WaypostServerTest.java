@@ -87,6 +87,10 @@ class WaypostServerTest {
         assertEquals("{\"error\":\"" + code + "\"}", response.body());
     }
 
+    private static String retryAfter(Response response) {
+        return response.headers().get("retry-after");
+    }
+
     @Test
     void responsesLookLikeTheSamples() throws Exception {
         try (Fixture f = fixture()) {
@@ -264,11 +268,13 @@ class WaypostServerTest {
             for (String[] endpoint : AUTHENTICATED) {
                 for (Map<String, String> headers : List.of(Map.<String, String>of(),
                         auth("wrong"), auth(revoked), Map.of("Authorization", banned))) {
-                    assertError(401, "unauthorized",
-                            request(f.port, endpoint[0], endpoint[1], headers, garbage));
+                    Response refused = request(f.port, endpoint[0], endpoint[1], headers, garbage);
+                    assertError(401, "unauthorized", refused);
+                    assertEquals(null, retryAfter(refused));
                 }
-                assertError(403, "not_allowed",
-                        request(f.port, endpoint[0], endpoint[1], auth(banned), garbage));
+                Response banished = request(f.port, endpoint[0], endpoint[1], auth(banned), garbage);
+                assertError(403, "not_allowed", banished);
+                assertEquals(null, retryAfter(banished));
             }
         }
     }
@@ -437,8 +443,10 @@ class WaypostServerTest {
                     // Not so in chunks: what is left unread can reset the connection.
                     if (!inChunks) {
                         int expected = path.endsWith("pair") ? 429 : 401;
-                        assertEquals(expected,
-                                Support.read(sockets.get(39).getInputStream(), false).status());
+                        Response last = Support.read(sockets.get(39).getInputStream(), false);
+                        assertEquals(expected, last.status());
+                        // Nobody knows when a place to read a pairing is free again.
+                        assertEquals(null, retryAfter(last));
                     }
                 } finally {
                     for (Socket socket : sockets) {
@@ -552,6 +560,63 @@ class WaypostServerTest {
             assertEquals(202, f.chat(other, "another device").status());
             f.clock.advance(Duration.ofSeconds(10));
             assertEquals(202, f.chat(token, "7").status());
+        }
+    }
+
+    @Test
+    void aRefusedMessageSaysHowManySecondsToWait() throws Exception {
+        try (Fixture f = fixture()) {
+            String token = f.pair(ALEX);
+            f.clock.freeze();
+            assertEquals(202, f.chat(token, "1").status());
+            f.clock.advance(Duration.ofSeconds(3));
+            for (int i = 2; i <= 5; i++) {
+                assertEquals(202, f.chat(token, "" + i).status());
+            }
+            // The first one leaves the window in 7 seconds.
+            Response refused = f.chat(token, "6");
+            assertError(429, "rate_limited", refused);
+            assertEquals("7", retryAfter(refused));
+            f.clock.advance(Duration.ofMillis(6_001));
+            assertEquals("1", retryAfter(f.msg(token, "Sam", "6")));
+            f.clock.advance(Duration.ofMillis(999));
+            assertEquals(202, f.chat(token, "6").status());
+        }
+    }
+
+    @Test
+    void refusedPairingsSayHowManySecondsToWait() throws Exception {
+        try (Fixture f = fixture()) {
+            String code = f.pairCode(ALEX);
+            f.clock.freeze();
+            for (int i = 0; i < 10; i++) {
+                Response wrong = f.claim("11111111", "Phone");
+                assertError(410, "code_expired", wrong);
+                assertEquals(null, retryAfter(wrong));
+            }
+            f.clock.advance(Duration.ofMillis(500));
+            Response refused = f.claim("11111111", "Phone");
+            assertError(429, "rate_limited", refused);
+            assertEquals("60", retryAfter(refused));
+            f.clock.advance(Duration.ofSeconds(59));
+            Response right = f.claim(code, "Phone");
+            assertError(429, "rate_limited", right);
+            assertEquals("1", retryAfter(right));
+            f.clock.advance(Duration.ofSeconds(1));
+            assertEquals(200, f.claim(code, "Phone").status());
+        }
+    }
+
+    @Test
+    void tooManyStreamsDoNotSayWhenToRetry() throws Exception {
+        try (Fixture f = fixture()) {
+            String token = f.pair(ALEX);
+            for (int i = 0; i < 64; i++) {
+                assertEquals(200, f.stream(token, "").status);
+            }
+            Response refused = f.get("/api/v1/stream", token);
+            assertError(429, "rate_limited", refused);
+            assertEquals(null, retryAfter(refused));
         }
     }
 

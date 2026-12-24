@@ -96,11 +96,18 @@ public final class WaypostServer {
     private static final class Refusal extends Exception {
         final int status;
         final String code;
+        /** For the {@code Retry-After} header. 0 leaves it out, as no time is known. */
+        final long retryAfter;
 
         Refusal(int status, String code) {
+            this(status, code, 0);
+        }
+
+        Refusal(int status, String code, long retryAfter) {
             super(code, null, false, false);
             this.status = status;
             this.code = code;
+            this.retryAfter = retryAfter;
         }
     }
 
@@ -339,14 +346,14 @@ public final class WaypostServer {
                 }
             }
         } catch (Refusal refusal) {
-            fail(exchange, refusal.status, refusal.code);
+            fail(exchange, refusal.status, refusal.code, refusal.retryAfter);
         } catch (IOException e) {
             // The client went away or was too slow.
             LOG.debug("Lost the connection during {}", route);
             exchange.close();
         } catch (Throwable e) {
             LOG.error("Cannot answer {}", route, withoutMessages(e, 0));
-            fail(exchange, 500, "internal");
+            fail(exchange, 500, "internal", 0);
         }
     }
 
@@ -360,12 +367,15 @@ public final class WaypostServer {
         return copy;
     }
 
-    private void fail(HttpExchange exchange, int status, String code) {
+    private void fail(HttpExchange exchange, int status, String code, long retryAfter) {
         try {
             // Nothing can be said any more once the headers are out.
             if (exchange.getResponseCode() == -1) {
                 JsonObject body = new JsonObject();
                 body.addProperty("error", code);
+                if (retryAfter > 0) {
+                    exchange.getResponseHeaders().set("Retry-After", Long.toString(retryAfter));
+                }
                 sendJson(exchange, status, body.toString());
             }
         } catch (IOException e) {
@@ -433,7 +443,7 @@ public final class WaypostServer {
         // One lock around all three, or many guesses at once would all pass the first check.
         synchronized (pairLock) {
             if (!pairFailures.canAcquire(PAIRING)) {
-                throw new Refusal(429, "rate_limited");
+                throw new Refusal(429, "rate_limited", pairFailures.secondsUntilFree(PAIRING));
             }
             issued = pairing.claim(code, name);
             if (issued.isEmpty()) {
@@ -573,7 +583,7 @@ public final class WaypostServer {
     /** Counted per device, so only for messages whose content is acceptable. */
     private void countMessage(DeviceStore.Device device) throws Refusal {
         if (!messages.tryAcquire(device.id())) {
-            throw new Refusal(429, "rate_limited");
+            throw new Refusal(429, "rate_limited", messages.secondsUntilFree(device.id()));
         }
     }
 

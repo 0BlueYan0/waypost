@@ -109,11 +109,17 @@ final class Support {
 
     static final class TestClock extends Clock {
         private volatile long offset;
+        private volatile long frozenAt;
         /** Slows down requests, so that concurrent ones overlap. */
         volatile long delayInRequests;
 
         void advance(Duration by) {
             offset += by.toMillis();
+        }
+
+        /** Stops time, for tests that expect an exact number of seconds. */
+        void freeze() {
+            frozenAt = System.currentTimeMillis();
         }
 
         @Override
@@ -125,7 +131,7 @@ final class Support {
                     Thread.currentThread().interrupt();
                 }
             }
-            return System.currentTimeMillis() + offset;
+            return (frozenAt != 0 ? frozenAt : System.currentTimeMillis()) + offset;
         }
 
         @Override
