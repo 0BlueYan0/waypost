@@ -35,6 +35,9 @@ dependencies {
 
 tasks.named('test') {
     useJUnitPlatform()
+    // On Linux the server built into Java, which the tests imitate others with, otherwise takes
+    // about 50 ms for every answer.
+    systemProperty 'sun.net.httpserver.nodelay', 'true'
     if (System.getProperty('os.name').startsWith('Windows')) {
         // Virus scanners there can hold a new file for a moment, and deleting its folder then fails.
         systemProperty 'junit.jupiter.tempdir.deletion.strategy.default',
