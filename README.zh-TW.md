@@ -18,6 +18,10 @@ Waypost 還在開發，目前沒有可以下載的版本。
 
 Forge 1.18.2、Forge 1.20.1、Fabric 1.20.1 與 Android 之後再加。
 
+## 玩家頭像
+
+App 從第三方網站 [MCHeads](https://mc-heads.net) 下載玩家的頭像。這個網站看得到手機的 IP 位址與查了哪些外觀，不會收到玩家名稱、UUID 或你的伺服器網址。
+
 ## 建置
 
 啟動 Gradle 需要 Java 17 以上，編譯用的 Java 21 由 Gradle 下載。

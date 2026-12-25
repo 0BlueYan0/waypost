@@ -16,6 +16,10 @@ Waypost is in development and has no release yet.
 
 Forge 1.18.2, Forge 1.20.1, Fabric 1.20.1 and Android come later.
 
+## Player heads
+
+The app downloads the heads of players from [MCHeads](https://mc-heads.net), a third-party website. The website sees the IP address of the phone and which skins are asked for. It does not get player names, UUIDs or the address of your server.
+
 ## Building
 
 The mod needs Java 17 or later to start Gradle. Gradle downloads the Java 21 it compiles with.
