@@ -422,16 +422,28 @@ private struct MapPicture: View {
 
 /// The framed map of the map tab, 300 by 212.
 struct MapBoard: View {
+    /// The server has no web map, so the frame has no landscape to show.
+    var noMap = false
+
     @Environment(\.palette) private var palette
 
     var body: some View {
-        MapPicture()
-            .frame(width: 272, height: 184)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .padding(14)
-            .background(palette.wood.color, in: RoundedRectangle(cornerRadius: 20))
-            .modifier(LightsFade())
-            .accessibilityHidden(true)
+        Group {
+            if noMap {
+                IconView(.mapOff, size: 72, weight: 1.8)
+                    .foregroundStyle(palette.ink)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(palette.wall2.color)
+            } else {
+                MapPicture()
+            }
+        }
+        .frame(width: 272, height: 184)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .padding(14)
+        .background(palette.wood.color, in: RoundedRectangle(cornerRadius: 20))
+        .modifier(LightsFade())
+        .accessibilityHidden(true)
     }
 }
 
