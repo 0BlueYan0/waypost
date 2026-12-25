@@ -22,6 +22,7 @@ Everything is JSON in UTF-8 over HTTPS. Paths start with `/api/v1`, except the p
 - `after` returns events with a `seq` higher than the given one. It defaults to 0, which sends everything the server still has. An app that connects for the first time should load `events` first and pass the highest `seq` it got.
 - `deviceName` is required and has 1 to 64 characters, otherwise the answer is `bad_request`. The server cleans it like a message before checking the length.
 - A `msg` to your own name is a `bad_request`.
+- A player whose name has since been taken by another player gets a `bad_request` for `chat` and `msg` until they join the game again. Their other requests work as usual.
 
 `server.id` is a UUID the server creates on its first start and then keeps, so apps can recognize a server after its name or address changes. `server.name` is for display. `online` lists the players in the game right now, not people using the app.
 
@@ -59,6 +60,10 @@ Messages sent from the app come back as events like any other, so apps should no
 ## Stream
 
 The server first sends the stored events after `after`, then new ones as they happen. Each event is one `data:` line holding the whole JSON object. A `: ping` comment arrives every 15 seconds. To resume, reconnect with the `seq` of the last event received.
+
+Before every connection, including reconnects, fetch the newest page of `events`. If it is not empty and its highest `seq` is lower than the last `seq` the app remembers, the server's data was replaced, for example by restoring a backup. Discard the cache and reload as on a first connection. An empty page means nothing by itself: events can expire.
+
+An app that is far behind can replace its cache with the newest page and start the stream after that page's highest `seq`. It can load older events with `before` instead of catching up on every event.
 
 The server closes the stream within 15 seconds after the device is revoked, or the player is banned or taken off the whitelist. Reconnecting then returns 401 or 403.
 

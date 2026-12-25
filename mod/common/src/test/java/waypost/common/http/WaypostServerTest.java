@@ -131,6 +131,49 @@ class WaypostServerTest {
     }
 
     @Test
+    void outdatedNameCannotSendUntilPlayerRenames() throws Exception {
+        try (Fixture f = fixture()) {
+            String token = f.pair(ALEX);
+            PlayerRef other = new PlayerRef(UUID.randomUUID(), "Alex");
+            f.core.devices().rename(other);
+            f.game.online.add(other);
+            f.game.online.add(SAM);
+
+            Response chat = f.chat(token, "hi");
+            Response msg = f.msg(token, "Sam", "psst");
+            assertError(400, "bad_request", chat);
+            assertError(400, "bad_request", msg);
+            // More than the limit, which a refused message must not use up.
+            for (int i = 0; i < 6; i++) {
+                assertError(400, "bad_request", f.chat(token, "hi"));
+            }
+            assertEquals(List.of(), f.game.broadcasts);
+            assertEquals(List.of(), f.game.deliveries);
+            assertEquals(200, f.get("/api/v1/status", token).status());
+            assertEquals(200, f.get("/api/v1/events", token).status());
+            Sse stream = f.stream(token, "");
+            assertEquals(200, stream.status);
+            f.record("marker");
+            assertEquals("marker", stream.next().text());
+            assertEquals(List.of("marker"), f.awaitEvents(token, 1).stream()
+                    .map(Event::text).toList());
+
+            PlayerRef renamed = new PlayerRef(ALEX.uuid(), "Robin");
+            f.core.devices().rename(renamed);
+            assertEquals(202, f.chat(token, "hi").status());
+            assertEquals(202, f.msg(token, "Sam", "psst").status());
+            assertEquals(List.of("Robin: hi"), f.game.broadcasts);
+            assertEquals(List.of("Robin -> Sam: psst"), f.game.deliveries);
+            List<Event> events = f.awaitEvents(token, 3);
+            assertEquals(renamed, events.get(0).player());
+            assertEquals(renamed, events.get(1).player());
+            for (int i = 0; i < 3; i++) {
+                assertEquals(202, f.chat(token, "again").status());
+            }
+        }
+    }
+
+    @Test
     void theSenderHasTheirCurrentName() throws Exception {
         try (Fixture f = fixture()) {
             String token = f.pair(ALEX);

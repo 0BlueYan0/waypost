@@ -142,6 +142,11 @@ public final class DeviceStore {
         return state.names().containsKey(player);
     }
 
+    /** Whether the player's name was since seen on someone else. Joining the game settles it. */
+    public boolean isOutdated(UUID player) {
+        return state.outdated().contains(player);
+    }
+
     /** The player with their current name, if they have a device. */
     public Optional<PlayerRef> player(UUID player) {
         return Optional.ofNullable(state.names().get(player))

@@ -576,6 +576,9 @@ public final class WaypostServer {
 
     /** The player as they are called now. Empty if the device was revoked a moment ago. */
     private PlayerRef sender(DeviceStore.Device device) throws Refusal {
+        if (devices.isOutdated(device.player())) {
+            throw new Refusal(400, "bad_request");
+        }
         return devices.player(device.player())
                 .orElseThrow(() -> new Refusal(401, "unauthorized"));
     }
