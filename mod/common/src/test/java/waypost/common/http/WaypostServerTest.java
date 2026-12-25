@@ -925,4 +925,70 @@ class WaypostServerTest {
             assertTrue(f.port > 0);
         }
     }
+
+    @Test
+    void skinsAreSentAsTheSampleShowsThem() throws Exception {
+        JsonObject expected = sample("skins-response.json").getAsJsonObject();
+        List<String> players = new ArrayList<>(expected.getAsJsonObject("skins").keySet());
+        try (Fixture f = fixture()) {
+            String token = f.pair(ALEX);
+            // The sample has the skins of the two real values.
+            Response response = f.see(token, Map.of(
+                    UUID.fromString(players.get(0)), Support.textures(2),
+                    UUID.fromString(players.get(1)), Support.textures(1)));
+
+            assertEquals(200, response.status(), response.body());
+            assertEquals(expected, JsonParser.parseString(response.body()));
+            assertEquals("application/json; charset=utf-8", response.headers().get("content-type"));
+            assertTrue(response.headers().get("etag").matches("\"[0-9a-f]{64}\""));
+        }
+    }
+
+    @Test
+    void anUnchangedListIsNotSentAgain() throws Exception {
+        try (Fixture f = fixture()) {
+            String token = f.pair(ALEX);
+            String etag = f.see(token, Map.of(ALEX.uuid(), Support.textures(1)))
+                    .headers().get("etag");
+
+            for (String header : List.of(etag, "W/" + etag, "\"other\", W/" + etag, "*")) {
+                Response same = f.skins(token, header);
+                assertEquals(304, same.status(), header);
+                assertEquals("", same.body());
+                assertEquals(etag, same.headers().get("etag"));
+            }
+            assertEquals(200, f.skins(token, "\"other\"").status());
+
+            f.see(token, Map.of(ALEX.uuid(), Support.textures(2)));
+            Response changed = f.skins(token, etag);
+            assertEquals(200, changed.status());
+            assertFalse(etag.equals(changed.headers().get("etag")));
+        }
+    }
+
+    @Test
+    void theTagIsTheSameAfterARestart() throws Exception {
+        String etag;
+        String token;
+        try (Fixture f = fixture()) {
+            token = f.pair(ALEX);
+            etag = f.see(token, Map.of(ALEX.uuid(), Support.textures(1))).headers().get("etag");
+        }
+        try (Fixture f = fixture()) {
+            assertEquals(304, f.skins(token, etag).status());
+        }
+    }
+
+    @Test
+    void skinsNeedAToken() throws Exception {
+        try (Fixture f = fixture()) {
+            assertError(401, "unauthorized", f.get("/api/v1/skins", null));
+            assertError(401, "unauthorized", f.skins("wrong", "*"));
+            String token = f.pair(ALEX);
+            f.game.banned.add(ALEX.uuid());
+            assertError(403, "not_allowed", f.get("/api/v1/skins", token));
+            f.game.banned.clear();
+            assertError(405, "method_not_allowed", f.post("/api/v1/skins", token, "{}"));
+        }
+    }
 }

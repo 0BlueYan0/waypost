@@ -9,16 +9,21 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Base64;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import waypost.common.store.Skins;
 
 class SamplesTest {
     private static final Path SAMPLES = Path.of(System.getProperty("waypost.samples"));
@@ -53,6 +58,22 @@ class SamplesTest {
                 Files.readString(SAMPLES.resolve("events-response.json"))).getAsJsonObject();
         response.getAsJsonArray("events").forEach(event ->
                 assertEquals(event, JsonParser.parseString(Json.write(Json.readEvent(event.toString())))));
+    }
+
+    @Test
+    void skinsInTheSampleAreAccepted() throws IOException {
+        JsonObject skins = JsonParser.parseString(
+                        Files.readString(SAMPLES.resolve("skins-response.json")))
+                .getAsJsonObject().getAsJsonObject("skins");
+        assertFalse(skins.entrySet().isEmpty());
+        skins.entrySet().forEach(entry -> {
+            UUID.fromString(entry.getKey());
+            String url = "https://textures.minecraft.net/texture/" + entry.getValue().getAsString();
+            String value = Base64.getEncoder().encodeToString(
+                    ("{\"textures\":{\"SKIN\":{\"url\":\"" + url + "\"}}}")
+                            .getBytes(StandardCharsets.UTF_8));
+            assertEquals(Optional.of(entry.getValue().getAsString()), Skins.hash(value));
+        });
     }
 
     @Test

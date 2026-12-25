@@ -203,6 +203,20 @@ final class Support {
             return post("/api/v1/pair", null, body.toString());
         }
 
+        /** The players as the game shows them, and then waits until the list has changed. */
+        Response see(String token, Map<UUID, String> textures) throws Exception {
+            String before = core.skins().listing().etag();
+            core.seeSkins(textures);
+            await(() -> !core.skins().listing().etag().equals(before));
+            return get("/api/v1/skins", token);
+        }
+
+        Response skins(String token, String ifNoneMatch) throws IOException {
+            Map<String, String> headers = new LinkedHashMap<>(auth(token));
+            headers.put("If-None-Match", ifNoneMatch);
+            return request(port, "GET", "/api/v1/skins", headers, null);
+        }
+
         Response get(String path, String token) throws IOException {
             return request(port, "GET", path, auth(token), null);
         }
@@ -262,6 +276,13 @@ final class Support {
             for (Sse stream : streams) {
                 stream.close();
             }
+        }
+    }
+
+    /** A {@code textures} value as Mojang's session server sends it for a public account. */
+    static String textures(int number) throws IOException {
+        try (InputStream in = Support.class.getResourceAsStream("/textures-" + number + ".txt")) {
+            return new String(in.readAllBytes(), StandardCharsets.US_ASCII).trim();
         }
     }
 

@@ -309,6 +309,11 @@ async function main() {
   check('status lists who is online', status.status === 200
     && status.body.online.map((p) => p.name).sort().join() === 'BotA,BotB,BotC'
     && status.body.server.name === 'A Minecraft Server', status.body);
+  // Offline players have no skin.
+  const skins = await call(a, 'GET', '/api/v1/skins');
+  check('skins leave out players without one', skins.status === 200 && JSON.stringify(skins.body) === '{"skins":{}}', skins);
+  const noToken = await call(null, 'GET', '/api/v1/skins');
+  check('skins need a token', noToken.status === 401, noToken);
   check('the start of the server is on the timeline', matching(phoneA.events, 'server_start').length === 1);
   for (const name of ['BotA', 'BotB', 'BotC']) {
     check(`${name} joining appears once`, matching(phoneA.events, 'join', (e) => e.player.name === name).length === 1);

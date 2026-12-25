@@ -13,6 +13,7 @@ Everything is JSON in UTF-8 over HTTPS. Paths start with `/api/v1`, except the p
 | `GET /api/v1/status` | | `200` `status-response` |
 | `GET /api/v1/events?before=<seq>&limit=<1..200>` | | `200` `events-response`, newest first |
 | `GET /api/v1/stream?after=<seq>` | | `200` `text/event-stream`, see `stream.txt` |
+| `GET /api/v1/skins` | optional `If-None-Match` header | `200` `skins-response` with an `ETag` header, or `304` |
 | `POST /api/v1/chat` | `chat-request` | `202` |
 | `POST /api/v1/msg` | `msg-request`, `to` is a player name | `202` |
 | `DELETE /api/v1/device` | | `204`, the token stops working |
@@ -56,6 +57,16 @@ Fields without a value are left out, including `args` when there are no argument
 A `msg` is only ever sent to its sender and its receiver.
 
 Messages sent from the app come back as events like any other, so apps should not add their own copy. The server removes line breaks, other control characters and `§` from them first, then checks the length. A message with nothing left but spaces is a `bad_request`.
+
+## Skins
+
+`skins` maps the `uuid` of a player to the hash of their skin: the last part of `http://textures.minecraft.net/texture/<hash>`. A hash has 56 to 64 characters from `0-9a-f`, because leading zeros are left out. Apps must check that before they use it in an address.
+
+It covers the 500 players seen most recently, including those who are offline. Players without skin data are not in it, which is usually everyone on a server in offline mode.
+
+The `ETag` changes only when the content does, also over a restart of the server. Send it back in `If-None-Match`: an unchanged list is answered with `304` and no body.
+
+A `404` `not_found` means that the mod is too old to know skins. Apps then go without them.
 
 ## Stream
 

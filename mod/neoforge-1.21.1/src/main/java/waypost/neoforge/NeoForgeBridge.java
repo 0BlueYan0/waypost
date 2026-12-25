@@ -1,6 +1,7 @@
 package waypost.neoforge;
 
 import com.mojang.authlib.GameProfile;
+import com.mojang.authlib.properties.Property;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -60,6 +61,21 @@ final class NeoForgeBridge implements GameBridge {
         snapshot = new Snapshot(Snapshot.cleanName(server.getMotd()), online, banned,
                 players.isUsingWhitelist(), ids(players.getWhiteList().getEntries()),
                 ids(players.getOps().getEntries()));
+    }
+
+    /**
+     * The {@code textures} property of everyone in the game who has one, as the login gave it.
+     * Must be called on the server thread.
+     */
+    Map<UUID, String> textures() {
+        Map<UUID, String> textures = new HashMap<>();
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            for (Property property : player.getGameProfile().getProperties().get("textures")) {
+                // The first one, as the game does, if a mod added more.
+                textures.putIfAbsent(player.getUUID(), property.value());
+            }
+        }
+        return textures;
     }
 
     private static Set<UUID> ids(Collection<? extends StoredUserEntry<GameProfile>> entries) {

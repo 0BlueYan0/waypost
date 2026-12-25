@@ -41,7 +41,7 @@ final class EventListeners {
     private void tick(ServerTickEvent.Post event) {
         handle("read the player lists", waypost -> {
             if (event.getServer().getTickCount() % SNAPSHOT_TICKS == 0) {
-                waypost.bridge().update(null);
+                refresh(waypost, null);
             }
         });
     }
@@ -55,13 +55,13 @@ final class EventListeners {
                 return ref;
             }, done -> {});
             waypost.core().record(GameText.event(EventType.JOIN, player, null, null));
-            waypost.bridge().update(null);
+            refresh(waypost, null);
         });
     }
 
     private void logout(PlayerEvent.PlayerLoggedOutEvent event) {
-        handle("read the player lists", waypost -> waypost.bridge()
-                .update(event.getEntity() instanceof ServerPlayer player ? player : null));
+        handle("read the player lists", waypost -> refresh(
+                waypost, event.getEntity() instanceof ServerPlayer player ? player : null));
         player(event.getEntity(), "record a logout", (waypost, player) ->
                 waypost.core().record(GameText.event(EventType.LEAVE, player, null, null)));
     }
@@ -98,6 +98,12 @@ final class EventListeners {
                                 .getBoolean(GameRules.RULE_ANNOUNCE_ADVANCEMENTS))
                         .ifPresent(display -> waypost.core().record(GameText.event(
                                 EventType.ADVANCEMENT, player, display.getTitle()))));
+    }
+
+    /** @param leaving a player who is logging out and still in the list, or {@code null} */
+    private void refresh(WaypostMod.Running waypost, ServerPlayer leaving) {
+        waypost.bridge().update(leaving);
+        waypost.core().seeSkins(waypost.bridge().textures());
     }
 
     private void handle(String what, Consumer<WaypostMod.Running> action) {

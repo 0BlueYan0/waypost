@@ -46,6 +46,7 @@ import waypost.common.auth.DeviceStore;
 import waypost.common.auth.PairingService;
 import waypost.common.auth.RateLimiter;
 import waypost.common.store.EventStore;
+import waypost.common.store.Skins;
 
 /**
  * The HTTP API of {@code protocol/README.md}, on the server built into Java.
@@ -335,6 +336,10 @@ public final class WaypostServer {
                     require(exchange, "POST");
                     msg(exchange);
                 }
+                case "/api/v1/skins" -> {
+                    require(exchange, "GET");
+                    skins(exchange);
+                }
                 case "/api/v1/device" -> {
                     require(exchange, "DELETE");
                     deleteDevice(exchange);
@@ -549,6 +554,35 @@ public final class WaypostServer {
         }
         core.recordMsg(sender, target.get(), text, "app");
         sendEmpty(exchange, 202);
+    }
+
+    private void skins(HttpExchange exchange) throws IOException, Refusal {
+        authenticate(exchange);
+        deadlines.get().disarm();
+        Skins.Listing listing = core.skins().listing();
+        exchange.getResponseHeaders().set("ETag", listing.etag());
+        if (matches(exchange.getRequestHeaders().get("If-None-Match"), listing.etag())) {
+            sendEmpty(exchange, 304);
+        } else {
+            sendJson(exchange, 200, listing.json());
+        }
+    }
+
+    /** Whether one of the tags of {@code If-None-Match} is this one, weak or not. */
+    private static boolean matches(List<String> headers, String etag) {
+        if (headers == null) {
+            return false;
+        }
+        for (String header : headers) {
+            for (String part : header.split(",")) {
+                String tag = part.trim();
+                // A proxy that compresses the answer, such as Cloudflare, makes the tag weak.
+                if (tag.equals("*") || (tag.startsWith("W/") ? tag.substring(2) : tag).equals(etag)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private void deleteDevice(HttpExchange exchange) throws IOException, Refusal {

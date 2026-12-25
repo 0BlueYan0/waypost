@@ -24,6 +24,7 @@ import waypost.common.auth.PairingService;
 import waypost.common.http.WaypostServer;
 import waypost.common.store.EventPipeline;
 import waypost.common.store.EventStore;
+import waypost.common.store.Skins;
 
 /** Everything Waypost does without the game: storage, pairing and the HTTP server. */
 public final class WaypostCore implements Closeable {
@@ -35,6 +36,7 @@ public final class WaypostCore implements Closeable {
     private final DeviceStore devices;
     private final PairingService pairing;
     private final EventStore events;
+    private final Skins skins;
     /** Who each pairing link is for, which the page shows. At most one per player. */
     private final Map<String, PlayerRef> links = new HashMap<>();
     private WaypostServer server;
@@ -42,11 +44,13 @@ public final class WaypostCore implements Closeable {
     private ScheduledExecutorService cleanup;
     private boolean closed;
 
-    private WaypostCore(WaypostConfig config, Clock clock, DeviceStore devices, EventStore events) {
+    private WaypostCore(WaypostConfig config, Clock clock, DeviceStore devices, EventStore events,
+            Skins skins) {
         this.config = config;
         this.clock = clock;
         this.devices = devices;
         this.events = events;
+        this.skins = skins;
         this.pairing = new PairingService(devices, clock, new SecureRandom());
     }
 
@@ -71,7 +75,8 @@ public final class WaypostCore implements Closeable {
                     dataDir.resolve("events"), config.retentionDays(), tuning.clock());
             DeviceStore devices = DeviceStore.open(dataDir.resolve("devices.json"));
             UUID id = serverId(dataDir.resolve("server-id"));
-            core = new WaypostCore(config, tuning.clock(), devices, events);
+            Skins skins = Skins.open(dataDir.resolve("skins.json"));
+            core = new WaypostCore(config, tuning.clock(), devices, events, skins);
             core.run(game, id, tuning);
             started = true;
             return core;
@@ -175,6 +180,22 @@ public final class WaypostCore implements Closeable {
     }
 
     /**
+     * Takes the {@code textures} values of players who are in the game. Safe on the game thread:
+     * does not parse, wait for the disk or throw.
+     */
+    public void seeSkins(Map<UUID, String> textures) {
+        try {
+            skins.see(textures);
+        } catch (RuntimeException e) {
+            LOG.error("Cannot record the skins of players", e);
+        }
+    }
+
+    public Skins skins() {
+        return skins;
+    }
+
+    /**
      * A one-time link to a page that adds a phone for the player. The player's earlier link stops
      * working. May write a file, so it must not be called on the game's main thread.
      *
@@ -233,6 +254,7 @@ public final class WaypostCore implements Closeable {
         if (cleanup != null) {
             cleanup.shutdown();
         }
+        skins.close();
         try {
             events.close();
         } catch (UncheckedIOException e) {
