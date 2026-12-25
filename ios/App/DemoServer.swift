@@ -103,13 +103,14 @@ struct DemoServer: HTTPTransport {
     }
 
     static func player(_ name: String) -> Player {
+        // The last digit chooses the color. These are the ones of the design.
         let number =
             switch name {
-            case "Alex": 2
-            case "Sam": 3
-            case "Kai": 4
-            case "Mia": 5
-            default: 6
+            case "Alex": 0
+            case "Sam": 1
+            case "Kai": 2
+            case "Mia": 3
+            default: 4
             }
         return decode(
             Player.self, ["uuid": "00000000-0000-4000-8000-00000000000\(number)", "name": name])

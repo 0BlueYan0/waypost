@@ -219,7 +219,6 @@ private struct LiveMap: View {
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Metrics.edge)
-        .padding(.top, Metrics.small)
     }
 
     private var bottom: some View {
@@ -572,7 +571,8 @@ private struct SheetList<Content: View>: View {
             .padding(.top, Metrics.section)
         }
         .foregroundStyle(palette.ink)
-        .presentationDetents([.medium, .large])
+        // Lists that are long enough to want more than half of the screen.
+        .presentationDetents([.fraction(0.76), .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(palette.pop.color)
         .presentationCornerRadius(Metrics.sheet)

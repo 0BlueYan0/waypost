@@ -65,7 +65,7 @@ enum DemoQuests {
         var note: CGSize {
             large ? CGSize(width: 172, height: 150) : CGSize(width: 140, height: 108)
         }
-        private var gap: Double { large ? 122 + 32 : 122 }
+        private var gap: Double { large ? 122 : 94 }
 
         /// The top left corner of a note. They zig and zag down the board.
         func spot(_ index: Int) -> CGPoint {
@@ -205,9 +205,12 @@ struct DemoQuestScreen: View {
         .padding(.top, 14)
         .padding(.bottom, 10)
         .frame(width: size.width, height: size.height, alignment: .top)
-        .background(paper.color, in: RoundedRectangle(cornerRadius: 8))
+        // The shadow of the paper alone. On the note, the text would have one too.
+        .background {
+            RoundedRectangle(cornerRadius: 8).fill(paper.color)
+                .shadow(color: .black.opacity(0.2), radius: 3, y: 2)
+        }
         .foregroundStyle(palette.noteInk)
-        .shadow(color: .black.opacity(0.2), radius: 3, y: 2)
         .overlay(alignment: .top) {
             Circle().fill(palette.badge.color).frame(width: 14, height: 14).offset(y: -6)
         }

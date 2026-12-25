@@ -16,8 +16,6 @@ protocol MapSurface: MapReporting {
 @MainActor
 enum MapSource {
     static var page: (MapAddress) -> any MapReporting = { MapPage(address: $0) }
-    /// Told of a new map, for a sample to set it up.
-    static var made: @MainActor (MapModel, any MapReporting) -> Void = { _, _ in }
 }
 
 /// The web page of BlueMap in a web view that keeps nothing on the device. It only does what
@@ -188,7 +186,6 @@ enum MapHolder {
                     get: { UserDefaults.standard.string(forKey: key) },
                     set: { UserDefaults.standard.set($0, forKey: key) }))
             page.report = { [weak model] in model?.report($0) }
-            MapSource.made(model, page)
             return model
         }
     }

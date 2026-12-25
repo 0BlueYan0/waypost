@@ -121,8 +121,6 @@ struct DemoFingers: Equatable {
 @MainActor @Observable
 final class DemoMapWeb: MapReporting {
     @ObservationIgnored var report: (MapReport) -> Void = { _ in }
-    /// After the page has said that it is ready, for a sample to press its buttons.
-    @ObservationIgnored var onReady: () -> Void = {}
     let players: [Player]
     private(set) var camera = DemoCamera()
     private(set) var step: Int
@@ -137,7 +135,6 @@ final class DemoMapWeb: MapReporting {
 
     func open(_ url: URL, cookie: String) {
         report(.ready)
-        onReady()
     }
 
     func renew(cookie: String) {}

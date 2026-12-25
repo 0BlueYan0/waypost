@@ -456,11 +456,11 @@ final class DemoTests: XCTestCase {
         XCTAssertEqual(small.note.width, 140)
         XCTAssertEqual(small.note.height, 108)
         XCTAssertEqual((0..<3).map { small.spot($0).x }, [16, 234, 16])
-        XCTAssertEqual((0..<3).map { small.spot($0).y }, [20, 142, 264])
-        XCTAssertEqual(small.height, 20 + 5 * 122 + 108 + 40)
+        XCTAssertEqual((0..<3).map { small.spot($0).y }, [20, 114, 208])
+        XCTAssertEqual(small.height, 20 + 5 * 94 + 108 + 40)
         let large = DemoQuests.Board(width: 390, large: true)
         XCTAssertEqual(large.note.width, 172)
         XCTAssertEqual(large.spot(1).x, 202)
-        XCTAssertEqual(large.spot(1).y, 174)
+        XCTAssertEqual(large.spot(1).y, 142)
     }
 }

@@ -40,7 +40,7 @@ jobs:
           "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
 
       # Signed ad hoc, because the Keychain refuses an app without a signature.
-      - name: Unit and screenshot tests
+      - name: Unit tests
         id: tests
         run: |
           set -o pipefail
@@ -58,6 +58,7 @@ jobs:
             -destination "id=$device" -derivedDataPath build/sim \
             -resultBundlePath out/tests.xcresult -parallel-testing-enabled NO \
             -retry-tests-on-failure -test-iterations 2 \
+            -only-testing:WaypostTests \
             CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO | tee out/tests.log || result=$?
           # Counted by starts, which a crash leaves too. The app can log into the middle of a line.
           { grep -oE "Test Case '-\[[^]]*\]' started" out/tests.log || true; } |
@@ -130,3 +131,107 @@ jobs:
           name: Waypost-unsigned
           path: ios/out/Waypost-unsigned.ipa
           if-no-files-found: error
+
+  # Beside the other job, as the screens take longer than everything else together.
+  # In two halves, because one simulator needs over 40 minutes for all of them.
+  screens:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # The second half is everything that is not in the first, so that no test is in neither.
+        include:
+          - part: new
+            pick: -only-testing
+          - part: rest
+            pick: -skip-testing
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Select Xcode 27.1
+        run: |
+          ls -d /Applications/Xcode*.app
+          app=$(ls -d /Applications/Xcode_27.1*.app | head -1)
+          echo "DEVELOPER_DIR=$app/Contents/Developer" >> "$GITHUB_ENV"
+
+      - name: Install XcodeGen
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" \
+            | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
+
+      # Signed ad hoc, because the Keychain refuses an app without a signature.
+      - name: Screenshot tests
+        id: tests
+        run: |
+          set -o pipefail
+          tests=
+          for name in LightMap DarkMap LargeMap LightNotifications DarkNotifications LargeNotifications; do
+            tests="$tests ${{ matrix.pick }}:WaypostUITests/ScreenshotTests/test$name"
+          done
+          if [ "${{ matrix.part }}" = rest ]; then tests="$tests -only-testing:WaypostUITests"; fi
+          # iOS 27.1 only has the iPhone Duo, so the phone is picked from another 27 runtime.
+          device=$(xcrun simctl list devices available -j | jq -r '
+            [.devices | to_entries[] | select(.key | test("iOS-27-[02]$"))] | sort_by(.key)
+            | [.[].value[] | select(.name == "iPhone 17")] | last | .udid')
+          echo "simulator $device"
+          xcrun simctl bootstatus "$device" -b
+          mkdir -p out
+          # Once the keyboard is up, XCTest sometimes waits a minute at every step for animations
+          # of an app whose main thread is idle, until the app is started again. The simulator also
+          # fails to close an app now and then. So a failed test gets a second try and a warning.
+          xcodebuild test -project Waypost.xcodeproj -scheme Waypost \
+            -destination "id=$device" -derivedDataPath build/sim \
+            -resultBundlePath out/tests.xcresult -parallel-testing-enabled NO \
+            -retry-tests-on-failure -test-iterations 2 \
+            $tests \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO | tee out/tests.log || result=$?
+          # Counted by starts, which a crash leaves too. The app can log into the middle of a line.
+          { grep -oE "Test Case '-\[[^]]*\]' started" out/tests.log || true; } |
+            sort | uniq -d > out/repeated.txt
+          if [ -s out/repeated.txt ]; then
+            sed 's/^/::warning::Took a second try: /' out/repeated.txt
+            echo "retried=true" >> "$GITHUB_OUTPUT"
+          fi
+          # Nothing of that excuses a unit test.
+          if grep -F "[WaypostTests." out/repeated.txt; then
+            exit 1
+          fi
+          exit "${result:-0}"
+
+      - name: Export the screenshots
+        if: always()
+        run: |
+          [ -d out/tests.xcresult ] || exit 0
+          mkdir -p out/screenshots
+          xcrun xcresulttool export attachments --path out/tests.xcresult --output-path out/attachments
+          # Oldest first, so that the picture of a second try wins.
+          jq -r '[.[].attachments[]] | sort_by(.timestamp)[]
+            | [.exportedFileName, .suggestedHumanReadableName] | @tsv' out/attachments/manifest.json |
+          while IFS=$'\t' read -r file name; do
+            case "$name" in
+              shot-*) cp "out/attachments/$file" "out/screenshots/${name%%_*}.png" ;;
+            esac
+          done
+          ls -l out/screenshots
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots-states-${{ matrix.part }}
+          path: ios/out/screenshots/*.png
+
+      # A failed UI test leaves a screen recording, and a hang report if the app stopped
+      # responding. They are the only way to see what happened.
+      - uses: actions/upload-artifact@v7
+        if: failure() || (success() && steps.tests.outputs.retried == 'true')
+        with:
+          name: failure-attachments-screens-${{ matrix.part }}
+          path: ios/out/attachments

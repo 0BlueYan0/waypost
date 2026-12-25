@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import UIKit
 import WaypostKit
 
 /// `-sample`: the app on the files in `protocol/samples`, with no network. Also `-pair` for no
@@ -11,6 +12,15 @@ import WaypostKit
 /// name), `-busy` (wait ten seconds), `-repair` and `-blocked`.
 ///
 /// `-switch` opens the pairing form with another address for the saved server.
+///
+/// The pages of the map and of the notifications are drawn for Kai, with `-kai`: then Mia and Noah
+/// were in the game earlier. `-map-four` and `-map-many` put more people in it, `-map-none` nobody,
+/// `-map-stray` takes Alex off the map, `-map-load` never finishes loading and `-map-nomap` has no
+/// map at all.
+///
+/// Notifications are on, with `-design`. `-push-off`, `-push-failed` and `-push-empty` (nobody is
+/// followed) change that, `-test-fails` and `-test-hangs` what becomes of a test, and
+/// `-paste-short` and `-paste-address` have an address pasted already.
 ///
 /// No sample ever asks mc-heads.net. With `-design`, Alex and Sam have heads and Kai has none.
 enum SampleData {
@@ -55,8 +65,10 @@ enum SampleData {
             // Offline shows what an earlier connection left behind. The design has news since then.
             if server.offline || server.design {
                 var cache = Timeline()
-                cache.merge(server.design && !server.offline ? Array(server.events.prefix(4)) : server.events)
-                cache.lastReadSeq = server.design ? 4 : cache.lastSeq - 3
+                // In the design the last two arrived since then.
+                let read = max(0, server.events.count - 2)
+                cache.merge(server.design && !server.offline ? Array(server.events.prefix(read)) : server.events)
+                cache.lastReadSeq = server.design ? Int64(read) : cache.lastSeq - 3
                 cache.lastOnline = server.offline ? server.status.online : nil
                 if server.design { cache.skins = DesignSample.skins }
                 let name = "timeline-\(paired.server.id.uuidString.lowercased()).json"
@@ -70,19 +82,17 @@ enum SampleData {
         if arguments.contains("-switch") {
             store.pairing = PairPrefill(address: "https://new.invalid", code: "ABCD2345")
         }
-        // The island of the demo stands for the web map, which a sample does not have.
-        MapSource.page = { _ in DemoMapWeb(players: server.status.online) }
-        if server.design && !server.offline {
-            // The design shows the map while it follows Sam: one press looks, two follow.
-            MapSource.made = { [weak store] model, page in
-                (page as? DemoMapWeb)?.onReady = { [weak model, weak page] in
-                    (page as? DemoMapWeb)?.onReady = {}
-                    guard let sam = store?.model?.online.first(where: { $0.name == "Sam" }) else { return }
-                    model?.tap(sam)
-                    model?.tap(sam)
-                }
-            }
+        // A drawn page stands for the web map, which a sample does not have.
+        let page = server.page
+        let loads = !arguments.contains("-map-load")
+        MapSource.page = { _ in SampleMapPage(page, loads: loads) }
+        // Which map was looked at last outlives the app, and would carry over to the next screen.
+        UserDefaults.standard.removeObject(
+            forKey: "map.last.\(server.paired.server.id.uuidString.lowercased())")
+        if arguments.contains("-paste-address") {
+            store.notice?.paste("https://api.day.app/AbCdEf123456")
         }
+        if arguments.contains("-paste-short") { store.notice?.paste("api.day.app") }
         return store
     }
 }
@@ -100,21 +110,42 @@ private struct SampleServer: Sendable {
     /// How this server turns the device away, if it does.
     var refusal: Int? { arguments.contains("-repair") ? 401 : arguments.contains("-blocked") ? 403 : nil }
 
-    /// The players of the design, standing where those of the demo stand.
+    /// Who of the design is on which map, and where.
+    var places: [SampleMapPage.Pin] {
+        status.online.compactMap { player in
+            if player.name == "Alex" && arguments.contains("-map-stray") { return nil }
+            guard let place = DesignSample.places[player.name] else { return nil }
+            return SampleMapPage.Pin(
+                uuid: player.uuid, name: player.name, map: DesignSample.mapIDs[place.map],
+                x: place.x, z: place.z)
+        }
+    }
+
+    var page: SampleMapPage.World {
+        // Kai, where the camera starts without yourself on the map.
+        SampleMapPage.World(pins: places, x: 196, z: 236)
+    }
+
     var map: Data {
-        let players = status.online.map { player in
-            let place = DemoMap.place(player.name, step: 0)
-            return #"{"uuid":"\#(player.uuid.uuidString)","name":"\#(player.name)","map":"\#(DemoMap.id)","x":\#(place.x),"y":64,"z":\#(place.y)}"#
+        let maps = DesignSample.mapIDs.map { id in
+            let dimension = ["overworld", "the_nether", "the_end"].contains(id) ? id : "sample:\(id)"
+            return #"{"id":"\#(id)","name":"world (\#(dimension))"}"#
+        }
+        let players = places.map { pin in
+            #"{"uuid":"\#(pin.uuid.uuidString)","name":"\#(pin.name)","map":"\#(pin.map)","x":\#(pin.x),"y":64,"z":\#(pin.z)}"#
         }
         return Data(
-            #"{"maps":[{"id":"\#(DemoMap.id)","name":"Demo Island"}],"players":[\#(players.joined(separator: ","))]}"#
+            #"{"maps":[\#(maps.joined(separator: ","))],"players":[\#(players.joined(separator: ","))]}"#
                 .utf8)
     }
 
-    /// Notifications that are set up, with Sam and someone who is away followed.
+    /// Sam and Mia, who is away, are followed.
     var push: Data {
-        Data(
-            #"{"methods":["bark"],"state":"on","url":"https://api.day.app/AbCdEf123456","msg":true,"mention":true,"follow":true,"death":false,"advancement":false,"followed":[\#(DesignSample.sam),{"uuid":"00000000-0000-0000-0000-000000000014","name":"Mia"}]}"#
+        if arguments.contains("-push-off") { return Data(#"{"methods":["bark"],"state":"off"}"#.utf8) }
+        let state = arguments.contains("-push-failed") ? "failed" : "on"
+        let followed = arguments.contains("-push-empty") ? "" : "\(DesignSample.sam),\(DesignSample.mia)"
+        return Data(
+            #"{"methods":["bark"],"state":"\#(state)","url":"https://api.day.app/AbCdEf123456","msg":true,"mention":true,"follow":true,"death":false,"advancement":false,"followed":[\#(followed)]}"#
                 .utf8)
     }
 
@@ -129,11 +160,21 @@ private struct SampleServer: Sendable {
         self.arguments = arguments
         if arguments.contains("-design") {
             let empty = arguments.contains("-empty")
-            paired = Self.decode(
-                #"{"token":"sample","player":\#(DesignSample.me),"server":\#(DesignSample.server)}"#)
-            status = Self.decode(
-                #"{"server":\#(DesignSample.server),"online":[\#(empty ? "" : DesignSample.online)]}"#)
-            events = empty ? [] : DesignSample.events.map(Self.decode)
+            let kai = arguments.contains("-kai")
+            let me = kai ? DesignSample.kai : DesignSample.me
+            let server =
+                arguments.contains("-map-nomap") ? DesignSample.otherServer : DesignSample.server
+            var online = [DesignSample.alex, DesignSample.sam, DesignSample.kai]
+            if arguments.contains("-map-four") {
+                online.insert(contentsOf: [DesignSample.mia, DesignSample.noah], at: 2)
+            }
+            if arguments.contains("-map-many") {
+                online.insert(contentsOf: [DesignSample.mia, DesignSample.noah] + DesignSample.more, at: 2)
+            }
+            if empty || arguments.contains("-map-none") { online = [] }
+            paired = Self.decode(#"{"token":"sample","player":\#(me),"server":\#(server)}"#)
+            status = Self.decode(#"{"server":\#(server),"online":[\#(online.joined(separator: ","))]}"#)
+            events = empty ? [] : DesignSample.events(me: me, earlier: kai).map(Self.decode)
             return
         }
         status = try! JSONDecoder().decode(ServerStatus.self, from: Self.data("status-response.json"))
@@ -186,7 +227,30 @@ private enum DesignSample {
     static let sam = #"{"uuid":"00000000-0000-0000-0000-000000000011","name":"Sam"}"#
     static let kai = #"{"uuid":"00000000-0000-0000-0000-000000000012","name":"Kai"}"#
     static let me = #"{"uuid":"00000000-0000-0000-0000-000000000013","name":"Robin"}"#
-    static let online = [alex, sam, kai].joined(separator: ",")
+    static let otherServer = #"{"id":"00000000-0000-0000-0000-0000000000aa","name":"Example Server"}"#
+    static let mia = #"{"uuid":"00000000-0000-0000-0000-00000000001b","name":"Mia"}"#
+    static let noah = #"{"uuid":"00000000-0000-0000-0000-00000000001c","name":"Noah"}"#
+    static let more = [
+        #"{"uuid":"00000000-0000-0000-0000-00000000001d","name":"Leo"}"#,
+        #"{"uuid":"00000000-0000-0000-0000-000000000026","name":"PumpkinFarmer_07"}"#,
+        #"{"uuid":"00000000-0000-0000-0000-00000000001f","name":"Ivy"}"#,
+        #"{"uuid":"00000000-0000-0000-0000-000000000023","name":"Zoe"}"#,
+    ]
+
+    /// The maps of the design, in its order.
+    static let mapIDs = [
+        "overworld", "the_nether", "the_end", "the_aether", "undergarden", "eternal_starlight",
+        "reawakening_sanctum", "compact_world", "twilight_forest", "everbright", "everdawn",
+        "the_bumblezone", "otherside", "the_lost_cities", "voidscape", "mining_dimension",
+        "spatial_storage",
+    ]
+
+    /// The `map` is a number in `mapIDs`.
+    static let places: [String: (x: Double, z: Double, map: Int)] = [
+        "Sam": (216, 214, 0), "Alex": (300, 412, 3), "Kai": (196, 236, 0), "Mia": (192, 186, 0),
+        "Noah": (243, 233, 0), "PumpkinFarmer_07": (236, 184, 0), "Leo": (276, 392, 3),
+        "Ivy": (256, 236, 5), "Zoe": (240, 250, 1),
+    ]
 
     /// Codes of no real skin.
     private static let alexCode = String(repeating: "a", count: 64)
@@ -197,16 +261,21 @@ private enum DesignSample {
     ]
     static let heads = [alexCode: SampleData.alexHead, samCode: SampleData.samHead]
 
-    static let events = [
-        event(1, 4, "join", alex),
-        event(2, 10, "advancement", alex, #","text":"Acquire Hardware","key":"advancements.story.smelt_iron.title""#),
-        event(
-            3, 12, "death", sam,
-            #","text":"Sam was blown up by Creeper","key":"death.attack.explosion.player","args":["Sam","Creeper"]"#),
-        event(4, 15, "chat", sam, #","text":"等我撿東西""#),
-        event(5, 20, "quest", alex, #","text":"第一台機器""#),
-        event(6, 22, "msg", sam, #","text":"你要上線嗎","to":\#(me)"#),
-    ]
+    /// With `earlier`, Noah and then Mia came before all of it.
+    static func events(me: String, earlier: Bool) -> [String] {
+        let shift = earlier ? 2 : 0
+        let before = earlier ? [event(1, 1, "join", noah), event(2, 2, "join", mia)] : []
+        return before + [
+            event(shift + 1, 4, "join", alex),
+            event(shift + 2, 10, "advancement", alex, #","text":"Acquire Hardware","key":"advancements.story.smelt_iron.title""#),
+            event(
+                shift + 3, 12, "death", sam,
+                #","text":"Sam was blown up by Creeper","key":"death.attack.explosion.player","args":["Sam","Creeper"]"#),
+            event(shift + 4, 15, "chat", sam, #","text":"等我撿東西""#),
+            event(shift + 5, 20, "quest", alex, #","text":"第一台機器""#),
+            event(shift + 6, 22, "msg", sam, #","text":"你要上線嗎","to":\#(me)"#),
+        ]
+    }
 
     /// Minutes after nine in the evening of today.
     private static func event(
@@ -215,6 +284,119 @@ private enum DesignSample {
         let date = Calendar.current.date(bySettingHour: 21, minute: minute, second: 0, of: .now)!
         let time = Int64(date.timeIntervalSince1970 * 1000)
         return #"{"seq":\#(seq),"time":\#(time),"type":"\#(type)","player":\#(player)\#(rest)}"#
+    }
+}
+
+/// The web map of a sample: flat ground in one color and a head for everyone on the map on screen,
+/// placed as the design places them.
+private final class SampleMapPage: MapSurface {
+    struct Pin {
+        let uuid: UUID
+        let name: String
+        let map: String
+        let x, z: Double
+    }
+
+    struct World {
+        let pins: [Pin]
+        /// Where the camera starts when the address names no one's place.
+        let x, z: Double
+    }
+
+    private let ground: SampleGround
+    private let loads: Bool
+    var view: UIView { ground }
+    var report: (MapReport) -> Void = { _ in }
+
+    init(_ world: World, loads: Bool) {
+        ground = SampleGround(world)
+        self.loads = loads
+    }
+
+    func open(_ url: URL, cookie: String) {
+        let parts = (url.fragment ?? "").split(separator: ":").map(String.init)
+        ground.map = parts.first ?? ""
+        if parts.count > 3, let x = Double(parts[1]), let z = Double(parts[3]) {
+            ground.look(x: x, z: z)
+        }
+        if loads { report(.ready) }
+    }
+
+    func renew(cookie: String) {}
+
+    func run(_ action: MapAction) {
+        switch action {
+        case .show(let map, let point):
+            ground.map = map
+            if let point { ground.look(x: point.x, z: point.z) }
+        case .follow(let player, let map):
+            ground.map = map
+            if let pin = ground.world.pins.first(where: { $0.uuid == player }) {
+                ground.look(x: pin.x, z: pin.z)
+            }
+        case .unfollow:
+            break
+        }
+    }
+
+    func close() {}
+}
+
+private final class SampleGround: UIView {
+    let world: SampleMapPage.World
+    var map = "" {
+        didSet { setNeedsDisplay() }
+    }
+    private var x, z: Double
+
+    /// Points for each block, as in the design.
+    private static let scale = 4.0
+    private static let colors: [String: UInt32] = [
+        "Alex": 0x2867CF, "Sam": 0xBF4A17, "Kai": 0x1F7F4E, "Mia": 0x8A3FA8, "Noah": 0x0F7480,
+        "Leo": 0xB0306A, "Ivy": 0x5C6B12, "Zoe": 0x6B5546, "PumpkinFarmer_07": 0x95580A,
+    ]
+
+    init(_ world: SampleMapPage.World) {
+        self.world = world
+        (x, z) = (world.x, world.z)
+        super.init(frame: .zero)
+        contentMode = .redraw
+        isOpaque = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    func look(x: Double, z: Double) {
+        (self.x, self.z) = (x, z)
+        setNeedsDisplay()
+    }
+
+    private static func color(_ hex: UInt32) -> UIColor {
+        UIColor(
+            red: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255,
+            blue: CGFloat(hex & 255) / 255, alpha: 1)
+    }
+
+    override func draw(_ rect: CGRect) {
+        Self.color(map == "the_aether" ? 0xB0CEE8 : 0x000000).setFill()
+        UIRectFill(bounds)
+        let name: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: 12, weight: .bold), .foregroundColor: UIColor.white,
+        ]
+        for pin in world.pins where pin.map == map {
+            let middle = CGPoint(
+                x: bounds.midX + (pin.x - x) * Self.scale, y: bounds.midY + (pin.z - z) * Self.scale)
+            Self.color(Self.colors[pin.name] ?? 0x555555).setFill()
+            UIRectFill(CGRect(x: middle.x - 13, y: middle.y - 13, width: 26, height: 26))
+            write(String(pin.name.prefix(1)), name, x: middle.x, y: middle.y)
+            write(pin.name, name, x: middle.x, y: middle.y - 26)
+        }
+    }
+
+    /// Around the point.
+    private func write(_ text: String, _ style: [NSAttributedString.Key: Any], x: CGFloat, y: CGFloat) {
+        let size = text.size(withAttributes: style)
+        text.draw(at: CGPoint(x: x - size.width / 2, y: y - size.height / 2), withAttributes: style)
     }
 }
 
@@ -229,6 +411,11 @@ private struct SampleTransport: HTTPTransport {
         case ("POST", "pair"): return HTTPReply(body: SampleServer.data("pair-response.json"), status: 200)
         case ("GET", "status"): return HTTPReply(body: try JSONEncoder().encode(server.status), status: 200)
         case ("GET", "skins"): return HTTPReply(body: try server.skins(), status: 200)
+        case ("POST", "test") where server.arguments.contains("-test-fails"):
+            return HTTPReply(body: SampleServer.data("error-push-failed.json"), status: 502)
+        case ("POST", "test") where server.arguments.contains("-test-hangs"):
+            try await Task.sleep(for: .seconds(3600))
+            return HTTPReply(body: Data(), status: 204)
         case ("POST", _) where server.arguments.contains("-fails"):
             return HTTPReply(body: Data(), status: 500)
         case ("POST", "msg") where server.arguments.contains("-unknown"):
@@ -242,7 +429,7 @@ private struct SampleTransport: HTTPTransport {
             let body = try JSONEncoder().encode(["events": Array(page)])
             return HTTPReply(body: body, status: 200)
         case ("GET", "map"):
-            guard server.design else {
+            guard server.design && !server.arguments.contains("-map-nomap") else {
                 return HTTPReply(body: Data(#"{"error":"no_map"}"#.utf8), status: 404)
             }
             return HTTPReply(body: server.map, status: 200)

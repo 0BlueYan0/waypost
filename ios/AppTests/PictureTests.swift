@@ -157,6 +157,64 @@ final class PictureTests: XCTestCase {
         let new = try XCTUnwrap(SampleData.store(arguments: ["-sample", "-pair"]))
         let prefill = PairPrefill(address: "https://mons.example.com", code: "ABCD2345")
         try await shoot(PairView(store: new, prefill: prefill, cancellable: true), "small-code")
+
+        try await shootTheMapFollowing()
+        try await shootNotificationsThatAreOn()
+
+        new.enterDemo(language: "zh-Hant")
+        new.setActive(true)
+        let demo = try XCTUnwrap(new.model)
+        await waitFor("demo online") { demo.online.count == 3 }
+        try await shoot(
+            MainView(store: new, model: demo)
+                .environment(\.skins, demo.skins)
+                .environment(new.heads(over: Heads(pictures: [:]))),
+            "small-demo-home")
+        new.setActive(false)
+    }
+
+    /// The map tab cannot be chosen from outside `MainView`, so this is the screen alone, over the
+    /// room that the tab bar takes.
+    private func shootTheMapFollowing() async throws {
+        let store = try XCTUnwrap(SampleData.store(arguments: ["-sample", "-design", "-kai"]))
+        store.setActive(true)
+        let model = try XCTUnwrap(store.model)
+        await waitFor("map online") { model.online.count == 3 }
+        let map = try XCTUnwrap(MapHolder.model(for: model, store: store))
+        let follow = Task {
+            await waitFor("map ready") { map.status == .ready }
+            let sam = try XCTUnwrap(model.online.first { $0.name == "Sam" })
+            map.tap(sam)
+            map.tap(sam)
+        }
+        let tabBar = Metrics.tabButton + 2 * Metrics.tight + 22
+        try await shoot(
+            MapScreen(store: store, model: model, openMenu: {})
+                .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: tabBar) }
+                .ignoresSafeArea(.container, edges: .bottom)
+                .fontDesign(.rounded)
+                .environment(\.skins, model.skins)
+                .environment(SampleData.heads(arguments: ["-sample", "-design"])),
+            "small-map")
+        try await follow.value
+        XCTAssertTrue(map.following)
+        store.setActive(false)
+    }
+
+    private func shootNotificationsThatAreOn() async throws {
+        let store = try XCTUnwrap(SampleData.store(arguments: ["-sample", "-design", "-kai"]))
+        store.setActive(true)
+        let model = try XCTUnwrap(store.model)
+        let notice = try XCTUnwrap(store.notice)
+        await waitFor("notifications online") { model.online.count == 3 }
+        try await shoot(
+            NoticeScreen(model: model, notice: notice, openMenu: {}, back: {})
+                .fontDesign(.rounded)
+                .environment(\.skins, model.skins)
+                .environment(SampleData.heads(arguments: ["-sample", "-design"])),
+            "small-note")
+        XCTAssertEqual(notice.state, .on)
+        store.setActive(false)
     }
 
     /// Text fields and scroll views are only drawn in a window.
@@ -368,6 +426,25 @@ final class HeadsInSightTests: XCTestCase {
         await waitForSomethingLater()
         XCTAssertFalse(asked.codes.contains(codes[99]))
     }
+
+    /// A new skin ends one load and starts another as soon as the row is known to be in sight. Now
+    /// and then both fall into one frame, more so on a busy machine, and `task(id:)` then missed the
+    /// second one for good.
+    func testNoneOfManySkinsInARowIsMissed() async throws {
+        try show(heads(), Array(players.prefix(1)))
+        await waitFor("first") { self.asked.codes.contains(self.codes[0]) }
+        for turn in 0..<150 {
+            let code = String(format: "%064x", 0xabc000 + turn)
+            skins.codes[players[0].uuid] = code
+            await Task.yield()
+            if turn.isMultiple(of: 2) { stall() }
+            await waitFor("skin \(turn)") { self.asked.codes.contains(code) }
+            guard asked.codes.contains(code) else { return }
+        }
+    }
+
+    /// Holds up the main thread, and with it the next frame.
+    private func stall() { Thread.sleep(forTimeInterval: 0.03) }
 
     func testAnotherSkinIsAskedForOnceItsRowIsInSight() async throws {
         try show(heads(), players)
