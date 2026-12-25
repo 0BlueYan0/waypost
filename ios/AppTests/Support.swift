@@ -65,6 +65,7 @@ final class FakeServer: @unchecked Sendable {
     private var streamStatus = 200
     private var down = false
     private var held: String?
+    private var heldAddress: String?
 
     var requests: [URLRequest] { lock.withLock { log } }
 
@@ -85,10 +86,21 @@ final class FakeServer: @unchecked Sendable {
     /// Keeps requests of one method, or of all, waiting until `release`.
     func hold(_ method: String = "") { lock.withLock { held = method } }
 
-    func release() { lock.withLock { held = nil } }
+    /// Keeps only the requests whose address contains `part` waiting until `release`.
+    func hold(matching part: String) { lock.withLock { heldAddress = part } }
 
-    func isHeld(_ method: String?) -> Bool {
-        lock.withLock { held == "" || (held != nil && held == method) }
+    func release() {
+        lock.withLock {
+            held = nil
+            heldAddress = nil
+        }
+    }
+
+    func isHeld(_ request: URLRequest) -> Bool {
+        lock.withLock {
+            if let heldAddress, request.url?.absoluteString.contains(heldAddress) == true { return true }
+            return held == "" || (held != nil && held == request.httpMethod)
+        }
     }
 
     func goOffline() { lock.withLock { down = true } }
@@ -126,7 +138,7 @@ final class FakeServer: @unchecked Sendable {
                 let key = "\(request.httpMethod ?? "") \(name)"
                 return server.replies["\(request.url?.host ?? "") \(key)"] ?? server.replies[" \(key)"]
             }
-            while server.isHeld(request.httpMethod) { try await Task.sleep(for: .milliseconds(10)) }
+            while server.isHeld(request) { try await Task.sleep(for: .milliseconds(10)) }
             guard let reply else { throw URLError(.badServerResponse) }
             return HTTPReply(
                 body: Data(reply.body.utf8), status: reply.status, retryAfter: reply.retryAfter)

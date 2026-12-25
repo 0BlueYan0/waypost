@@ -28,7 +28,7 @@ struct FailedMessage: Identifiable, Equatable {
     let origin: DraftKey
     var failure: Failure
     /// The newest event when it left, which places this one in time without the phone's clock.
-    let after: Int64
+    var after: Int64
 }
 
 /// Why the text is still in its field although it was sent.
@@ -50,12 +50,24 @@ final class Outbox {
     var newRecipient = ""
     /// Events that already took a bubble away, so that none takes a second one.
     var echoed: Set<Int64> = []
+    /// How often the server's numbers started over, and the newest one the last time they did.
+    private(set) var restarts = 0
+    private(set) var restartedAt: Int64 = 0
     private var drafts: [DraftKey: String] = [:]
     private var rejections: [DraftKey: Rejection] = [:]
     let now: () -> Date
 
     init(now: @escaping () -> Date = { Date() }) {
         self.now = now
+    }
+
+    /// The server's numbers went back, so every number remembered here means something else now.
+    /// Only an event after `newest` can be the echo of a bubble that is already there.
+    func restart(at newest: Int64) {
+        restarts += 1
+        restartedAt = newest
+        echoed = []
+        for index in failed.indices { failed[index].after = newest }
     }
 
     func draft(for key: DraftKey) -> String { drafts[key] ?? "" }

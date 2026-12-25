@@ -49,6 +49,57 @@
         }
       }
     },
+    "Switch" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switch"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "換網址"
+          }
+        }
+      }
+    },
+    "Switch to the new address?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switch to the new address?"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "換成新的網址？"
+          }
+        }
+      }
+    },
+    "“%@” was at %@. This is %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” was at %@. This is %@."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」原本在 %@，這次是 %@。"
+          }
+        }
+      }
+    },
     "Pair" : {
       "extractionState" : "manual",
       "localizations" : {

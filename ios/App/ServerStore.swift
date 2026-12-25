@@ -10,13 +10,28 @@ struct SavedServer: Codable, Hashable, Identifiable {
     var player: Player
 }
 
+/// The question before a saved server moves to another host.
+struct AddressSwitch: Identifiable, Equatable {
+    let id = UUID()
+    /// The saved name, not the one the answering server claims.
+    let name: String
+    let from: String
+    let to: String
+}
+
 @MainActor @Observable
 final class ServerStore {
     private(set) var servers: [SavedServer] = []
     private(set) var model: TimelineModel?
     private var active = false
     /// The pairing form asked for by a link or a button.
-    var pairing: PairPrefill?
+    var pairing: PairPrefill? {
+        // Another link, or closing the form, is a no to the question the form was asking.
+        didSet { if pairing?.id != oldValue?.id { answerSwitch(false) } }
+    }
+    /// Set while `pair` waits for the person.
+    private(set) var addressSwitch: AddressSwitch?
+    private var switchAnswer: CheckedContinuation<Bool, Never>?
     /// Kept while the app runs.
     private var outboxes: [UUID: Outbox] = [:]
     /// The server limits failed pairings for everyone, so the wait is for one address.
@@ -79,15 +94,38 @@ final class ServerStore {
             pairWait = (Self.key(base), now().addingTimeInterval(Double(seconds)))
             throw APIError.rateLimited(retryAfter: seconds)
         }
+        // Another host may be another machine that claims the id of a saved server, and would get
+        // everything typed there from then on. Nothing changes before the answer.
+        var confirmed = true
+        if !Task.isCancelled, pairing?.id == asked,
+            let known = servers.first(where: { $0.id == result.server.id }),
+            known.address.host?.lowercased() != base.host?.lowercased()
+        {
+            confirmed = await confirm(
+                AddressSwitch(
+                    name: known.name, from: known.address.host ?? "", to: base.host ?? ""))
+        }
+        // The server has already made the token, so one that is not kept is given back.
+        let paired = APIClient(baseURL: base, token: result.token, transport: makeTransport { _ in })
         if Task.isCancelled || pairing?.id != asked {
-            // The screen was closed or another link arrived, but the server has already made the
-            // token. A task of its own, because a cancelled one cannot send.
-            let paired = APIClient(baseURL: base, token: result.token, transport: makeTransport { _ in })
+            // The screen was closed or another link arrived. A task of its own, because a
+            // cancelled one cannot send.
             await Task { try? await paired.unpair() }.value
             throw CancellationError()
         }
+        guard confirmed else {
+            // Closing the form cancels this task, so the request gets one of its own.
+            pairing = nil
+            await Task { try? await paired.unpair() }.value
+            return
+        }
         let server = SavedServer(
             id: result.server.id, name: result.server.name, address: base, player: result.player)
+        let replaced = servers.first { $0.id == server.id }.flatMap { old in
+            tokens.token(for: old.id).map { token in
+                APIClient(baseURL: old.address, token: token, transport: makeTransport { _ in })
+            }
+        }
         try tokens.set(result.token, for: server.id)
 
         // The old model must not write its events back after the cache is deleted.
@@ -106,6 +144,31 @@ final class ServerStore {
         show(server)
         save()
         pairing = nil
+        // Only now that the new one is kept, and not waited for: the old server may be gone.
+        if let replaced { Task { try? await replaced.unpair() } }
+    }
+
+    func answerSwitch(_ yes: Bool) {
+        addressSwitch = nil
+        switchAnswer?.resume(returning: yes)
+        switchAnswer = nil
+    }
+
+    /// Waits for the person. Cancelling the task that asks is a no.
+    private func confirm(_ question: AddressSwitch) async -> Bool {
+        answerSwitch(false)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled else { return continuation.resume(returning: false) }
+                switchAnswer = continuation
+                addressSwitch = question
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                // A later question is not this one's to answer.
+                if self?.addressSwitch?.id == question.id { self?.answerSwitch(false) }
+            }
+        }
     }
 
     func remove(_ id: UUID) async {

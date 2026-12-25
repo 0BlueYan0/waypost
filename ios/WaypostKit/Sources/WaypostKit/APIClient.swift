@@ -125,33 +125,48 @@ public struct APIClient: Sendable, CustomStringConvertible, CustomDebugStringCon
     public func stream(after: Int64) -> AsyncThrowingStream<ServerEvent, any Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
-                var last = after
-                var wait = 1
-                while !Task.isCancelled {
-                    do {
-                        var request = request(
-                            "GET", "stream",
-                            query: [URLQueryItem(name: "after", value: String(last))])
-                        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-                        for try await line in try await transport.lines(request) {
-                            guard let received = SSEParser.parse(line) else { continue }
-                            last = max(last, received.seq)
-                            wait = 1
-                            if let event = received.event { continuation.yield(event) }
-                        }
-                    } catch let error as APIError where error == .unauthorized || error == .notAllowed
-                    {
-                        continuation.finish(throwing: error)
-                        return
-                    } catch {
-                        // Anything else may pass, so it is retried.
-                    }
-                    do { try await sleep(.seconds(wait)) } catch { break }
-                    wait = min(wait * 2, 30)
+                do {
+                    try await follow(after: after) { $0 } receive: { continuation.yield($0) }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
                 }
-                continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// Like `stream`, for a caller that has to look at the server before every connection.
+    ///
+    /// `resume` gets the last `seq` received and returns the one to ask after. Its errors count
+    /// like those of the connection. `receive` is awaited for each event before the next is read,
+    /// so no event of an earlier connection is still on its way when `resume` runs.
+    /// Returns when cancelled.
+    public func follow(
+        after: Int64, resume: @Sendable (Int64) async throws -> Int64,
+        receive: @Sendable (ServerEvent) async -> Void
+    ) async throws {
+        var last = after
+        var wait = 1
+        while !Task.isCancelled {
+            do {
+                last = try await resume(last)
+                var request = request(
+                    "GET", "stream", query: [URLQueryItem(name: "after", value: String(last))])
+                request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                for try await line in try await transport.lines(request) {
+                    guard let received = SSEParser.parse(line) else { continue }
+                    last = max(last, received.seq)
+                    wait = 1
+                    if let event = received.event { await receive(event) }
+                }
+            } catch let error as APIError where error == .unauthorized || error == .notAllowed {
+                throw error
+            } catch {
+                // Anything else may pass, so it is retried.
+            }
+            do { try await sleep(.seconds(wait)) } catch { break }
+            wait = min(wait * 2, 30)
         }
     }
 

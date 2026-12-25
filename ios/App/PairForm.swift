@@ -19,7 +19,6 @@ enum PairText {
 
 enum PairInput {
     static let codeLength = 8
-    private static let alphabet = Set("23456789ABCDEFGHJKMNPQRSTUVWXYZ")
 
     /// Typed values go through `PairLink`, so there is one set of rules.
     static func parse(address: String, code: String) -> (base: URL, code: String)? {
@@ -35,7 +34,7 @@ enum PairInput {
     /// What can be in the code cells: no character a code never has, and no more than fit.
     static func clean(_ typed: String) -> String {
         // ASCII first: upper-casing turns some other letters into ASCII ones.
-        let kept = typed.filter(\.isASCII).uppercased().filter(alphabet.contains)
+        let kept = typed.filter(\.isASCII).uppercased().filter(PairLink.alphabet.contains)
         return String(kept.prefix(codeLength))
     }
 
@@ -206,7 +205,7 @@ final class PairForm {
         self.sleep = sleep
         memory = Memory.of(store)
         self.store = store
-        self.deviceName = String(deviceName.prefix(64))
+        self.deviceName = Self.shortened(deviceName)
         opened = store.pairing?.id
         var content = Content(address: prefill.address, code: PairInput.clean(prefill.code))
         page = !content.address.isEmpty && !content.code.isEmpty ? .code : .scan
@@ -220,6 +219,15 @@ final class PairForm {
         }
         self.content = content
         refresh()
+    }
+
+    /// The server takes 64 UTF-16 units, and half a character must not be one of them.
+    private static func shortened(_ name: String) -> String {
+        var units = 0
+        return String(name.prefix { character in
+            units += character.utf16.count
+            return units <= 64
+        })
     }
 
     /// The server as the store counts waits, however the address is written.

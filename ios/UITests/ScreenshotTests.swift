@@ -50,6 +50,17 @@ final class ScreenshotTests: XCTestCase {
         shoot(app, "shot-timeline-light")
     }
 
+    @MainActor
+    func testSwitchingTheAddressAsksFirst() {
+        let app = launch(["-sample", "-switch"])
+        let pair = app.buttons["配對"].firstMatch
+        XCTAssertTrue(pair.waitForExistence(timeout: 20))
+        pair.tap()
+        XCTAssertTrue(app.alerts["換成新的網址？"].waitForExistence(timeout: 10))
+        settle(app)
+        shoot(app, "shot-switch-address-light")
+    }
+
     // `-long` is 60 older chats (rows 1 to 60) before the ten samples (rows 61 to 70).
 
     @MainActor

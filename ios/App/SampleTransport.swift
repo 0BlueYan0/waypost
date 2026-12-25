@@ -9,6 +9,8 @@ import WaypostKit
 /// `-design` shows what the design was drawn with instead, to compare the two. For the states of
 /// the design there are `-empty`, `-fails` (nothing can be sent), `-unknown` (nobody has that
 /// name), `-busy` (wait ten seconds), `-repair` and `-blocked`.
+///
+/// `-switch` opens the pairing form with another address for the saved server.
 enum SampleData {
     @MainActor
     static func store(arguments: [String]) -> ServerStore? {
@@ -39,9 +41,14 @@ enum SampleData {
                 try? JSONEncoder().encode(cache).write(to: directory.appending(path: name))
             }
         }
-        return ServerStore(directory: directory, tokens: tokens) { report in
+        let store = ServerStore(directory: directory, tokens: tokens) { report in
             SampleTransport(server: server, report: report)
         }
+        // The sample pairing answers with the id of the server saved above.
+        if arguments.contains("-switch") {
+            store.pairing = PairPrefill(address: "https://new.invalid", code: "ABCD2345")
+        }
+        return store
     }
 }
 

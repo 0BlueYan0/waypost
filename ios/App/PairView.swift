@@ -52,6 +52,17 @@ struct PairView: View {
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
+        .alert(
+            "Switch to the new address?",
+            // Only the buttons answer. SwiftUI may set this before it runs the button's action.
+            isPresented: Binding(get: { store.addressSwitch != nil }, set: { _ in }),
+            presenting: store.addressSwitch
+        ) { _ in
+            Button("Switch") { store.answerSwitch(true) }
+            Button("Cancel", role: .cancel) { store.answerSwitch(false) }
+        } message: { question in
+            Text("“\(question.name)” was at \(question.from). This is \(question.to).")
+        }
         // Only the scan page may ask for the camera.
         .task(id: form.page) {
             guard form.page == .scan else { return }

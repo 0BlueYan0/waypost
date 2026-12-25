@@ -671,6 +671,52 @@ final class PairFormTests: XCTestCase {
         XCTAssertNil(store.pairing)
     }
 
+    func testClosingWhileAskingAboutAnotherHostCancels() async {
+        server.reply("POST", "pair", 200, Fixtures.pairResponse(token: "one"))
+        server.reply("DELETE", "device", 204)
+        let store = store()
+        await form(store, address: "a.example", code: "ABCD2345").submit()
+        for closeButton in [false, true] {
+            server.reply("POST", "pair", 200, Fixtures.pairResponse(token: "new"))
+            store.pairing = PairPrefill()
+            let form = form(store, address: "b.example", code: "ABCD2345")
+            let request = Task { await form.submit() }
+            await waitFor("question") { store.addressSwitch != nil }
+            if closeButton { form.dismiss() } else { form.close() }
+            await waitFor("question gone") { store.addressSwitch == nil }
+            // Answer, so that a form that was not cancelled fails instead of hanging.
+            store.answerSwitch(true)
+            await request.value
+            XCTAssertEqual(store.servers.map(\.address), [Fixtures.base])
+            XCTAssertNil(form.shown)
+        }
+        XCTAssertEqual(
+            server.requests("DELETE", "device").map { $0.value(forHTTPHeaderField: "Authorization") },
+            ["Bearer new", "Bearer new"])
+    }
+
+    func testTheDeviceNameIsCutAt64UTF16UnitsBetweenCharacters() async throws {
+        server.reply("POST", "pair", 410)
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"  // 8 units
+        let names = [
+            (String(repeating: "a", count: 70), String(repeating: "a", count: 64)),
+            (String(repeating: "a", count: 62) + "\u{1F600}z", String(repeating: "a", count: 62) + "\u{1F600}"),
+            (String(repeating: "a", count: 63) + "\u{1F600}z", String(repeating: "a", count: 63)),
+            (String(repeating: "a", count: 60) + family, String(repeating: "a", count: 60)),
+        ]
+        for (index, (name, expected)) in names.enumerated() {
+            let form = PairForm(
+                store: store(), prefill: PairPrefill(address: "a.example", code: "ABCD2345"),
+                deviceName: name, sleep: sleeps.sleep)
+            form.open()
+            await form.submit()
+            XCTAssertEqual(server.requests("POST", "pair").count, index + 1)
+            let body = try XCTUnwrap(server.requests("POST", "pair").last?.httpBody)
+            let sent = try JSONDecoder().decode([String: String].self, from: body)
+            XCTAssertEqual(sent["deviceName"], expected)
+        }
+    }
+
     func testAClosedFormSendsNothing() async {
         let form = form(address: "a.example", code: "ABCD2345")
         // The press was made, but its task had not started yet.

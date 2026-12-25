@@ -3,7 +3,8 @@ import Foundation
 /// The link in the pairing QR code, `waypost://pair?u=<public address>&c=<code>`. Anyone can make
 /// such a link, so everything in it is checked.
 public enum PairLink {
-    private static let alphabet = Set("23456789ABCDEFGHJKMNPQRSTUVWXYZ")
+    /// The characters a pairing code is made of.
+    public static let alphabet = Set("23456789ABCDEFGHJKMNPQRSTUVWXYZ")
 
     public static func parse(_ url: URL) -> (base: URL, code: String)? {
         guard let link = URLComponents(url: url, resolvingAgainstBaseURL: false),

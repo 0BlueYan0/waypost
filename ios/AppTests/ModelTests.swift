@@ -80,8 +80,10 @@ final class TimelineModelTests: XCTestCase {
         var cache = Timeline()
         cache.merge([Fixtures.event(9)])
         try JSONEncoder().encode(cache).write(to: folder.appending(path: "t.json"))
-        _ = await connected()
-        XCTAssertTrue(server.requests("GET", "events").isEmpty)
+        server.reply("GET", "events", 200, Fixtures.page([Fixtures.event(12)]))
+        let model = await connected()
+        // The page is only asked for its newest number: the stream brings what was missed.
+        XCTAssertEqual(model.events.map(\.seq), [9])
         XCTAssertEqual(server.requests("GET", "stream").first?.url?.query, "after=9")
     }
 
@@ -399,6 +401,288 @@ final class TimelineModelTests: XCTestCase {
         XCTAssertEqual(server.requests("POST", "chat").count, 2)
     }
 
+    // MARK: A server whose numbers went back
+
+    private func latest(_ seqs: Int64...) {
+        server.reply("GET", "events", 200, Fixtures.page(seqs.map { Fixtures.event($0) }))
+    }
+
+    private var streamQueries: [String?] { server.requests("GET", "stream").map { $0.url?.query } }
+
+    /// Connected with events 8 and 9 cached, against a server whose newest page is `seqs`.
+    private func known(_ seqs: Int64..., read: Int64 = 8) async throws -> TimelineModel {
+        try writeCache([Fixtures.event(8), Fixtures.event(9)], read: read)
+        server.reply("GET", "events", 200, Fixtures.page(seqs.map { Fixtures.event($0) }))
+        return await connected()
+    }
+
+    /// Ends the streams and waits until the model has connected again.
+    private func reconnect(_ model: TimelineModel) async {
+        let before = server.requests("GET", "stream").count
+        server.dropStreams()
+        await waitFor("reconnect") {
+            server.requests("GET", "stream").count > before && model.link == .online
+        }
+    }
+
+    func testAnEmptyPageKeepsTheCache() async throws {
+        let model = try await known()
+        XCTAssertEqual(model.events.map(\.seq), [8, 9])
+        XCTAssertEqual(streamQueries, ["after=9"])
+    }
+
+    func testAnEqualNewestSeqKeepsTheCache() async throws {
+        let model = try await known(9)
+        XCTAssertEqual(model.events.map(\.seq), [8, 9])
+        XCTAssertEqual(streamQueries, ["after=9"])
+        XCTAssertEqual(server.requests("GET", "events").count, 1)
+    }
+
+    func testASmallerNewestSeqStartsOverAsAFirstConnection() async throws {
+        var cache = Timeline()
+        cache.merge([Fixtures.event(8), Fixtures.event(9)])
+        cache.lastReadSeq = 8
+        cache.readMessages = [Fixtures.sam.uuid.uuidString.lowercased(): 9]
+        try JSONEncoder().encode(cache).write(to: folder.appending(path: "t.json"))
+        latest(3, 2)
+        let model = await connected()
+        XCTAssertEqual(model.events.map(\.seq), [2, 3])
+        XCTAssertEqual(streamQueries, ["after=3"])
+        XCTAssertEqual(try cached().lastSeq, 3)
+        XCTAssertEqual(try cached().lastReadSeq, 3)
+        XCTAssertNil(try cached().readMessages)
+        XCTAssertEqual(model.feedUnread, 0)
+        XCTAssertFalse(kinds(model).contains("new"))
+        await arrive([Fixtures.event(4)], at: model)
+        XCTAssertEqual(model.events.map(\.seq), [2, 3, 4])
+    }
+
+    func testAReconnectFindsThatTheNumbersWentBack() async {
+        let model = await connected()
+        latest(2, 1)
+        await reconnect(model)
+        XCTAssertEqual(model.events.map(\.seq), [1, 2])
+        XCTAssertEqual(streamQueries.last, "after=2")
+        await arrive([Fixtures.event(3)], at: model)
+        XCTAssertEqual(model.events.map(\.seq), [1, 2, 3])
+    }
+
+    func testWhatWasInTheBatchBeforeStartingOverDoesNotComeBack() async throws {
+        let model = await connected()
+        // Long enough that only starting over, or stopping, can empty the batch.
+        model.batchDelay = .seconds(3600)
+        latest(2)
+        server.push("data: " + Fixtures.json(Fixtures.event(9)))
+        await waitFor("batch") { model.pending.map(\.seq) == [9] }
+        await reconnect(model)
+        model.stop()
+        XCTAssertEqual(model.events.map(\.seq), [2])
+        XCTAssertEqual(try cached().lastSeq, 2)
+    }
+
+    /// Asks for an older page, starts over or skips ahead while it is out, then lets it arrive.
+    private func olderPageAcrossAReconnect(_ older: [Int64], then seqs: Int64...) async -> TimelineModel {
+        let model = await connected()
+        server.reply("GET", "events", 200, Fixtures.page(older.map { Fixtures.event($0) }))
+        server.hold(matching: "before=")
+        let loading = Task { await model.loadOlder() }
+        await waitFor("older") { server.requests("GET", "events").last?.url?.query == "before=4&limit=50" }
+        server.reply("GET", "events", 200, Fixtures.page(seqs.map { Fixtures.event($0) }))
+        await reconnect(model)
+        server.release()
+        await loading.value
+        return model
+    }
+
+    func testAnOlderPageAskedBeforeStartingOverIsDropped() async {
+        let model = await olderPageAcrossAReconnect([3], then: 2, 1)
+        XCTAssertEqual(model.events.map(\.seq), [1, 2])
+    }
+
+    func testAnEmptyOlderPageAskedBeforeStartingOverDoesNotEndTheHistory() async {
+        let model = await olderPageAcrossAReconnect([], then: 2, 1)
+        XCTAssertFalse(model.reachedStart)
+    }
+
+    func testAFailedQuestionBeforeReconnectingIsOfflineAndRetried() async {
+        let model = await connected()
+        server.reply("GET", "events", 500)
+        server.dropStreams()
+        await waitFor("offline") { model.link == .offline }
+        XCTAssertEqual(server.requests("GET", "stream").count, 1)
+        latest(5)
+        await waitFor("online") { model.link == .online && server.requests("GET", "stream").count == 2 }
+    }
+
+    func testARefusedQuestionBeforeReconnectingStops() async {
+        let model = await connected()
+        server.reply("GET", "events", 401)
+        server.dropStreams()
+        await waitFor("401") { model.link == .needsPairing }
+        XCTAssertEqual(server.requests("GET", "stream").count, 1)
+    }
+
+    func testABubbleSurvivesStartingOverAndStillGoesForItsOwnEcho() async throws {
+        try writeCache([Fixtures.event(8), Fixtures.event(9)], read: 9)
+        server.reply("GET", "events", 200, Fixtures.page([Fixtures.event(9)]))
+        server.reply("POST", "chat", 500)
+        let model = await connected()
+        model.draft = "hello"
+        await model.send()
+        model.draft = "half typed"
+        // The reloaded history has the same words from an earlier day.
+        server.reply("GET", "events", 200, "{\"events\":[\(Fixtures.json(echo(3, "hello")))]}")
+        await reconnect(model)
+        XCTAssertEqual(failedTexts(model), [.chat("hello")])
+        XCTAssertEqual(model.draft, "half typed")
+        await arrive([echo(4, "hello")], at: model)
+        XCTAssertEqual(failedTexts(model), [])
+    }
+
+    func testAnEventNumberUsedBeforeStartingOverCanRemoveABubbleAgain() async throws {
+        try writeCache([Fixtures.event(5)], read: 5)
+        latest(5)
+        server.reply("POST", "chat", 500)
+        let model = await connected()
+        model.draft = "one"
+        await model.send()
+        await arrive([echo(6, "one")], at: model)
+        XCTAssertEqual(failedTexts(model), [])
+        latest(3)
+        await reconnect(model)
+        model.draft = "two"
+        await model.send()
+        await arrive([echo(6, "two")], at: model)
+        XCTAssertEqual(failedTexts(model), [])
+    }
+
+    func testASendThatFailsAfterStartingOverStillGoesForItsEcho() async throws {
+        try writeCache([Fixtures.event(9)], read: 9)
+        latest(9)
+        server.reply("POST", "chat", 500)
+        let model = await connected()
+        model.draft = "late"
+        server.hold("POST")
+        let sending = Task { await model.send() }
+        await waitFor("sending") { model.sending }
+        latest(3)
+        await reconnect(model)
+        server.release()
+        await sending.value
+        XCTAssertEqual(failedTexts(model), [.chat("late")])
+        await arrive([echo(4, "late")], at: model)
+        XCTAssertEqual(failedTexts(model), [])
+    }
+
+    /// The first question of a connection fails after the server has already turned the device away.
+    private func refusedThenUnreachable(_ status: Int, _ refusal: LinkState) async {
+        let model = await connected()
+        await waitFor("online players") { !model.online.isEmpty }
+        server.reply("GET", "status", status)
+        server.push("data: " + Fixtures.json(Fixtures.event(6, "join")))
+        await waitFor("refused") { model.link == refusal }
+        let asked = server.requests("GET", "events").count
+        server.goOffline()
+        server.dropStreams()
+        // By the second retry the failure of the first has been taken in.
+        await waitFor("two retries") { server.requests("GET", "events").count >= asked + 2 }
+        XCTAssertEqual(model.link, refusal)
+        model.stop()
+    }
+
+    func testAnUnreachableServerDoesNotHideThatPairingIsNeeded() async {
+        await refusedThenUnreachable(401, .needsPairing)
+    }
+
+    func testAnUnreachableServerDoesNotHideThatTheDeviceIsNotAllowed() async {
+        await refusedThenUnreachable(403, .notAllowed)
+    }
+
+    func testWhatHappensAfterAnEmptyFirstPageIsNotHistory() async throws {
+        latest()
+        let model = model()
+        model.screen = .other
+        model.start()
+        await waitFor("stream") { model.link == .online && !server.requests("GET", "stream").isEmpty }
+        latest(1)
+        await reconnect(model)
+        XCTAssertEqual(streamQueries, ["after=0", "after=0"])
+        await arrive([Fixtures.event(1)], at: model)
+        XCTAssertEqual(model.feedUnread, 1)
+    }
+
+    // MARK: Too far behind
+
+    private func farBehind(_ newest: Int64) async throws -> TimelineModel {
+        var cache = Timeline()
+        cache.merge([Fixtures.event(10)])
+        cache.lastReadSeq = 9
+        cache.readMessages = [Fixtures.kai.uuid.uuidString.lowercased(): 7]
+        try JSONEncoder().encode(cache).write(to: folder.appending(path: "t.json"))
+        latest(newest, newest - 1)
+        let model = model()
+        model.screen = .other
+        model.start()
+        await waitFor("stream") { model.link == .online && !server.requests("GET", "stream").isEmpty }
+        return model
+    }
+
+    func testTwoThousandBehindIsReplayed() async throws {
+        let model = try await farBehind(2010)
+        XCTAssertEqual(model.events.map(\.seq), [10])
+        XCTAssertEqual(streamQueries, ["after=10"])
+    }
+
+    func testMoreThanTwoThousandBehindStartsAtTheLatestPage() async throws {
+        let model = try await farBehind(2011)
+        XCTAssertEqual(model.events.map(\.seq), [2010, 2011])
+        XCTAssertEqual(streamQueries, ["after=2011"])
+        XCTAssertEqual(try cached().lastSeq, 2011)
+        XCTAssertEqual(try cached().lastReadSeq, 9)
+        XCTAssertEqual(try cached().readMessages, [Fixtures.kai.uuid.uuidString.lowercased(): 7])
+        XCTAssertEqual(model.feedUnread, 2)
+        XCTAssertFalse(model.reachedStart)
+        latest(2009)
+        await model.loadOlder()
+        XCTAssertEqual(server.requests("GET", "events").last?.url?.query, "before=2010&limit=50")
+    }
+
+    func testAReconnectFarBehindDropsWhatWasHeld() async {
+        let model = await connected()
+        latest(3)
+        await model.loadOlder()
+        server.reply("GET", "events", 200, Fixtures.page([]))
+        await model.loadOlder()
+        XCTAssertTrue(model.reachedStart)
+        latest(3000)
+        await reconnect(model)
+        XCTAssertEqual(model.events.map(\.seq), [3000])
+        XCTAssertEqual(model.shown.map(\.seq), [3000])
+        XCTAssertEqual(streamQueries.last, "after=3000")
+        XCTAssertFalse(model.reachedStart)
+    }
+
+    func testScrollingUpToASkippedEchoRemovesItsBubble() async {
+        server.reply("POST", "chat", 500)
+        let model = await connected()
+        for text in ["sent", "earlier"] {
+            model.draft = text
+            await model.send()
+        }
+        latest(3000)
+        await reconnect(model)
+        // Both bubbles left after event 5, so event 3 only has the same words.
+        let older = [echo(6, "sent"), echo(3, "earlier")].map(Fixtures.json).joined(separator: ",")
+        server.reply("GET", "events", 200, #"{"events":[\#(older)]}"#)
+        await model.loadOlder()
+        XCTAssertEqual(failedTexts(model), [.chat("earlier")])
+    }
+
+    func testAnOlderPageAskedBeforeSkippingAheadIsDropped() async {
+        let model = await olderPageAcrossAReconnect([3], then: 3000)
+        XCTAssertEqual(model.events.map(\.seq), [3000])
+    }
+
     // MARK: Unread
 
     private func cached() throws -> Timeline {
@@ -420,6 +704,14 @@ final class TimelineModelTests: XCTestCase {
     private func arrive(_ events: [ServerEvent], at model: TimelineModel) async {
         for event in events { server.push("data: " + Fixtures.json(event)) }
         await waitFor("events") { model.events.last?.seq == events.last?.seq }
+    }
+
+    /// Until the event is in the batch. On a slow machine it may already be past it.
+    private func reachTheBatch(_ event: ServerEvent, of model: TimelineModel) async {
+        server.push("data: " + Fixtures.json(event))
+        await waitFor("batch") {
+            model.pending.last?.seq == event.seq || model.events.last?.seq == event.seq
+        }
     }
 
     func testWhatArrivesOnTheHomeScreenIsNewOnTheFeed() async throws {
@@ -450,8 +742,7 @@ final class TimelineModelTests: XCTestCase {
     func testWhatWasSeenJustBeforeLeavingTheFeedIsRead() async throws {
         let model = try await atHome()
         model.screen = .feed
-        server.push("data: " + Fixtures.json(Fixtures.event(2, time: nowMs)))
-        try await Task.sleep(for: .milliseconds(20))
+        await reachTheBatch(Fixtures.event(2, time: nowMs), of: model)
         model.screen = .other
         await waitFor("event") { model.events.last?.seq == 2 }
         XCTAssertEqual(model.feedUnread, 0)
@@ -552,8 +843,7 @@ final class TimelineModelTests: XCTestCase {
     func testWhatIsStillInTheBatchWhenTheAppLeavesIsRead() async throws {
         let model = try await atHome()
         model.screen = .feed
-        server.push("data: " + Fixtures.json(Fixtures.event(2, time: nowMs)))
-        try await Task.sleep(for: .milliseconds(20))
+        await reachTheBatch(Fixtures.event(2, time: nowMs), of: model)
         model.stop()
         XCTAssertEqual(try cached().lastSeq, 2)
         XCTAssertEqual(try cached().lastReadSeq, 2)
@@ -1167,7 +1457,10 @@ final class ServerStoreTests: XCTestCase {
         let store = store()
         try await pair(store, token: "one")
         try writeCache()
-        try await pair(store, token: "two", base: URL(string: "https://b.example")!)
+        let moving = Task { try await pair(store, token: "two", base: URL(string: "https://b.example")!) }
+        await waitFor("question") { store.addressSwitch != nil }
+        store.answerSwitch(true)
+        try await moving.value
         XCTAssertEqual(store.servers.count, 1)
         XCTAssertEqual(store.servers[0].address.host, "b.example")
         XCTAssertEqual(tokens.token(for: id), "two")
@@ -1451,6 +1744,142 @@ final class ServerStoreTests: XCTestCase {
         let reachable = await store.reachableServers(timeout: .milliseconds(100))
         server.release()
         XCTAssertEqual(reachable, [])
+    }
+
+    // MARK: Another host
+
+    private let elsewhere = URL(string: "https://b.example")!
+
+    private var revoked: [String] {
+        server.requests("DELETE", "device").map {
+            "\($0.url?.host ?? "") \($0.value(forHTTPHeaderField: "Authorization") ?? "")"
+        }
+    }
+
+    /// Paired once, with a cache, a draft, and another pairing waiting for the answer.
+    private func asked(player: Player = Fixtures.alex) async throws -> (ServerStore, Task<Void, any Error>) {
+        let store = store()
+        try await pair(store, token: "one")
+        try writeCache()
+        store.model?.draft = "half typed"
+        store.pairing = PairPrefill()
+        server.reply("POST", "pair", 200, Fixtures.pairResponse(token: "two", player: player, name: "Impostor"))
+        let request = Task { [elsewhere] in
+            try await store.pair(base: elsewhere, code: "ABCD2345", deviceName: "Test phone")
+        }
+        await waitFor("question") { store.addressSwitch != nil }
+        return (store, request)
+    }
+
+    private func assertUntouched(_ store: ServerStore, _ model: TimelineModel?, line: UInt = #line) {
+        XCTAssertEqual(store.servers.map(\.address), [Fixtures.base], line: line)
+        XCTAssertEqual(store.servers.map(\.name), ["Example Server"], line: line)
+        XCTAssertEqual(store.servers.map(\.player), [Fixtures.alex], line: line)
+        XCTAssertEqual(tokens.token(for: id), "one", line: line)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cache.path), line: line)
+        XCTAssertEqual(store.model?.draft, "half typed", line: line)
+        XCTAssertTrue(store.model === model, line: line)
+    }
+
+    func testAnotherHostAsksBeforeAnythingChanges() async throws {
+        let (store, request) = try await asked()
+        let question = store.addressSwitch
+        XCTAssertEqual(question?.name, "Example Server")
+        XCTAssertEqual(question?.from, "a.example")
+        XCTAssertEqual(question?.to, "b.example")
+        assertUntouched(store, store.model)
+        XCTAssertEqual(revoked, [])
+        store.answerSwitch(false)
+        try await request.value
+    }
+
+    func testCancellingKeepsTheServerAndGivesTheNewTokenBack() async throws {
+        let (store, request) = try await asked()
+        let model = store.model
+        store.answerSwitch(false)
+        try await request.value
+        assertUntouched(store, model)
+        XCTAssertEqual(revoked, ["b.example Bearer two"])
+        XCTAssertNil(store.pairing)
+        XCTAssertNil(store.addressSwitch)
+    }
+
+    func testSwitchingMovesTheServerAndRevokesTheOldToken() async throws {
+        let (store, request) = try await asked()
+        store.answerSwitch(true)
+        try await request.value
+        XCTAssertEqual(store.servers.map(\.address), [elsewhere])
+        XCTAssertEqual(tokens.token(for: id), "two")
+        XCTAssertNil(store.pairing)
+        XCTAssertNil(store.addressSwitch)
+        await waitFor("revoke") { !revoked.isEmpty }
+        XCTAssertEqual(revoked, ["a.example Bearer one"])
+    }
+
+    func testAnotherPlayerOnAnotherHostIsAskedToo() async throws {
+        let (store, request) = try await asked(player: Fixtures.sam)
+        assertUntouched(store, store.model)
+        store.answerSwitch(false)
+        try await request.value
+        assertUntouched(store, store.model)
+    }
+
+    func testAnotherLinkWhileAskingCancels() async throws {
+        let (store, request) = try await asked()
+        let model = store.model
+        let next = PairPrefill(address: "https://c.example")
+        store.pairing = next
+        await waitFor("question gone") { store.addressSwitch == nil }
+        store.answerSwitch(false)
+        _ = await request.result
+        assertUntouched(store, model)
+        XCTAssertEqual(revoked, ["b.example Bearer two"])
+        XCTAssertEqual(store.pairing?.id, next.id)
+    }
+
+    func testTheSameHostIsNotAsked() async throws {
+        let store = store()
+        try await pair(store, token: "one")
+        let moved = URL(string: "https://A.Example:8443/mc")!
+        try await pair(store, token: "two", base: moved)
+        XCTAssertNil(store.addressSwitch)
+        XCTAssertEqual(store.servers.map(\.address), [moved])
+    }
+
+    // MARK: The old token
+
+    func testPairingAgainRevokesTheOldTokenWithoutWaitingForIt() async throws {
+        let store = store()
+        try await pair(store, token: "one", base: URL(string: "https://a.example/old")!)
+        XCTAssertEqual(revoked, [])
+        server.hold("DELETE")
+        var done = false
+        let request = Task {
+            try await pair(store, token: "two")
+            done = true
+        }
+        await waitFor("paired while the old server is silent") { done }
+        await waitFor("revoke") { !revoked.isEmpty }
+        XCTAssertEqual(server.requests("DELETE", "device").first?.url?.path, "/old/api/v1/device")
+        XCTAssertEqual(revoked, ["a.example Bearer one"])
+        server.release()
+        try await request.value
+    }
+
+    func testAFailedRevokeDoesNotFailThePairing() async throws {
+        let store = store()
+        try await pair(store, token: "one")
+        server.reply("DELETE", "device", 500)
+        try await pair(store, token: "two")
+        XCTAssertEqual(tokens.token(for: id), "two")
+    }
+
+    func testAFailedPairingRevokesNothing() async throws {
+        let store = store()
+        try await pair(store, token: "one")
+        server.reply("POST", "pair", 410)
+        try? await store.pair(base: Fixtures.base, code: "ABCD2345", deviceName: "Test phone")
+        XCTAssertEqual(revoked, [])
     }
 
     func testTheCacheIsLeftOutOfBackups() async throws {

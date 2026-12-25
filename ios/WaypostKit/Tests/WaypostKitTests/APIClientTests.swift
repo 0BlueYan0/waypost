@@ -217,6 +217,63 @@ struct StreamTests {
         #expect(result.seqs == [1])
     }
 
+    /// Follows until the script runs out, which ends with `unauthorized`.
+    private func follow(
+        _ transport: FakeTransport, sleeps: SleepRecorder = SleepRecorder(),
+        resume: @escaping @Sendable (Int64) async throws -> Int64
+    ) async -> (error: APIError?, received: [Int64]) {
+        var client = client(transport)
+        client.sleep = sleeps.sleep
+        let (stream, continuation) = AsyncStream<Int64>.makeStream()
+        var failure: APIError?
+        do {
+            try await client.follow(after: 5, resume: resume) { continuation.yield($0.seq) }
+        } catch {
+            failure = error as? APIError
+        }
+        continuation.finish()
+        var received: [Int64] = []
+        for await seq in stream { received.append(seq) }
+        return (failure, received)
+    }
+
+    @Test func resumeSaysWhatEachConnectionAsksAfter() async {
+        let transport = FakeTransport(connections: [.lines([eventLine(8)]), .lines([eventLine(2)])])
+        let given = SleepRecorder()
+        // Goes back to 1 once something after 5 has arrived, as a restored server would make it.
+        let result = await follow(transport) { last in
+            try await given.sleep(.seconds(last))
+            return last == 8 ? 1 : last
+        }
+        #expect(afters(transport) == ["after=5", "after=1", "after=2"])
+        #expect(given.durations == [5, 8, 2].map { Duration.seconds($0) })
+        #expect(result.received == [8, 2])
+    }
+
+    @Test func aFailedResumeCountsAsAFailedConnection() async {
+        let transport = FakeTransport()
+        let sleeps = SleepRecorder()
+        let tries = SleepRecorder()
+        let result = await follow(transport, sleeps: sleeps) { last in
+            try await tries.sleep(.zero)
+            guard tries.durations.count > 3 else { throw APIError.server(status: 500) }
+            return last
+        }
+        #expect(sleeps.durations == [1, 2, 4].map { Duration.seconds($0) })
+        #expect(transport.requests.count == 1)
+        #expect(result.error == .unauthorized)
+    }
+
+    @Test(arguments: [APIError.unauthorized, .notAllowed])
+    func aRefusedResumeEndsWithoutConnecting(refusal: APIError) async {
+        let transport = FakeTransport()
+        let sleeps = SleepRecorder()
+        let result = await follow(transport, sleeps: sleeps) { _ in throw refusal }
+        #expect(result.error == refusal)
+        #expect(transport.requests.isEmpty)
+        #expect(sleeps.durations.isEmpty)
+    }
+
     @Test(.timeLimit(.minutes(1))) func cancellingClosesTheConnection() async throws {
         let transport = FakeTransport(connections: [.hang([eventLine(1)])])
         let client = client(transport)

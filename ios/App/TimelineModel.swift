@@ -137,6 +137,8 @@ enum TimelineLogic {
 final class TimelineModel {
     static let limit = 256
     private static let pageSize = 50
+    /// Further behind than this, the latest page replaces what is held instead of a replay.
+    private static let replayLimit: Int64 = 2000
     /// How many events are laid out. All of them at once would make every update slow.
     private static let window = 200
 
@@ -181,14 +183,20 @@ final class TimelineModel {
     private var timeline: Timeline
     /// Pages loaded by scrolling up, and what the cache dropped since. Never written to disk.
     private var older: [ServerEvent] = []
-    private var pending: [ServerEvent] = []
+    private(set) var pending: [ServerEvent] = []
     private var connection: Task<Void, Never>?
     private var flushing: Task<Void, Never>?
+    /// How long a batch is gathered. The tests make it long enough to still hold events.
+    @ObservationIgnored var batchDelay = Duration.milliseconds(100)
     private var refreshing: Task<Void, Never>?
     private var statusStale = false
     /// Changes with every connect and disconnect. Work started before then is ignored.
     private var generation = 0
     private var discarded = false
+    /// Changes when what is held is thrown away. Pages asked for before then no longer fit.
+    private var history = 0
+    /// Whether the server has answered the question asked before connecting, this time in front.
+    private var answered = false
 
     init(
         server: SavedServer, token: String?, cache: URL,
@@ -218,6 +226,7 @@ final class TimelineModel {
         // Taken before the screen marks anything as read.
         let wasRead = timeline.lastReadSeq
         bound = 0
+        answered = false
         // Until the server answers, only what is already here can have been missed.
         newUpTo = timeline.lastSeq
         readUpTo = wasRead
@@ -256,51 +265,98 @@ final class TimelineModel {
     }
 
     private func run(_ client: APIClient, wasRead: Int64, generation: Int) async {
-        var wait = 1
-        while timeline.lastSeq == 0 {
-            do {
-                let page = try await client.events(before: nil, limit: Self.pageSize)
-                guard generation == self.generation else { return }
-                merge(page)
-                // The history a new pairing starts with is not news.
-                if timeline.lastReadSeq == 0 {
-                    timeline.lastReadSeq = timeline.lastSeq
-                    save()
-                }
-                break
-            } catch {
-                guard generation == self.generation, !refused(error) else { return }
-                link = .offline
-                do { try await Task.sleep(for: .seconds(wait)) } catch { return }
-                wait = min(wait * 2, 30)
-            }
-        }
-        // Asked before the stream opens, so it cannot cover anything seen as it arrived. The
-        // clocks of the phone and the server may disagree, so times cannot tell what was missed.
-        while wasRead > 0 {
-            do {
-                // A whole page: newer kinds this version cannot read are left out of the answer.
-                let latest = try await client.events(before: nil, limit: Self.pageSize)
-                guard generation == self.generation else { return }
-                bound = latest.map(\.seq).max() ?? 0
-                newUpTo = max(newUpTo, bound)
-                break
-            } catch {
-                guard generation == self.generation, !refused(error) else { return }
-                link = .offline
-                do { try await Task.sleep(for: .seconds(wait)) } catch { return }
-                wait = min(wait * 2, 30)
-            }
-        }
         do {
-            for try await event in client.stream(after: timeline.lastSeq) {
-                guard generation == self.generation else { return }
-                receive(event)
+            try await client.follow(after: timeline.lastSeq) { [weak self] last in
+                guard let self else { throw CancellationError() }
+                return try await self.catchUp(
+                    client, after: last, wasRead: wasRead, generation: generation)
+            } receive: { [weak self] event in
+                await self?.receive(event, generation: generation)
             }
         } catch {
             guard generation == self.generation else { return }
             _ = refused(error)
         }
+    }
+
+    /// Run before every connection: a restored or emptied server numbers its events from further
+    /// back, and would never send this phone anything again. Returns what to stream after.
+    private func catchUp(
+        _ client: APIClient, after last: Int64, wasRead: Int64, generation: Int
+    ) async throws -> Int64 {
+        let page: [ServerEvent]
+        do {
+            // A whole page: newer kinds this version cannot read are left out of the answer.
+            page = try await client.events(before: nil, limit: Self.pageSize)
+        } catch {
+            guard generation == self.generation else { throw CancellationError() }
+            // A device already turned away stays so: not reaching the server takes nothing back.
+            if link != .needsPairing && link != .notAllowed { link = .offline }
+            throw error
+        }
+        guard generation == self.generation else { throw CancellationError() }
+        // What is still in the batch counts towards what this phone has seen.
+        flush()
+        // Zero for an empty page, which says nothing: old events expire but keep their numbers.
+        let newest = page.map(\.seq).max() ?? 0
+        // Only the first answer is history. After it, the stream brings whatever happened.
+        if timeline.lastSeq == 0 && !answered {
+            merge(page)
+            // The history a new pairing starts with is not news.
+            if timeline.lastReadSeq == 0 {
+                timeline.lastReadSeq = timeline.lastSeq
+                save()
+            }
+        } else if !page.isEmpty && newest < timeline.lastSeq {
+            startOver(with: page, newest: newest)
+            return newest
+        }
+        // Asked before the stream opens, so it cannot cover anything seen as it arrived. The
+        // clocks of the phone and the server may disagree, so times cannot tell what was missed.
+        if !answered && wasRead > 0 {
+            bound = newest
+            newUpTo = max(newUpTo, newest)
+        }
+        answered = true
+        if newest - timeline.lastSeq > Self.replayLimit {
+            skipAhead(to: page)
+            return newest
+        }
+        return max(last, timeline.lastSeq)
+    }
+
+    /// The server's numbers went back: nothing held here belongs to it any more, and this is a
+    /// first connection again.
+    private func startOver(with page: [ServerEvent], newest: Int64) {
+        var fresh = Timeline()
+        // Not numbered, and the next status replaces it.
+        fresh.lastOnline = timeline.lastOnline
+        fresh.lastReadSeq = newest
+        outbox.restart(at: newest)
+        readUpTo = newest
+        newUpTo = newest
+        bound = newest
+        answered = true
+        replace(with: fresh, page: page)
+    }
+
+    /// Too far behind to replay. The page is all that is kept, so that there is no gap; the rest
+    /// comes back by scrolling up. The numbers still hold, and so does what was read.
+    private func skipAhead(to page: [ServerEvent]) {
+        var fresh = Timeline()
+        fresh.lastOnline = timeline.lastOnline
+        fresh.lastReadSeq = timeline.lastReadSeq
+        fresh.readMessages = timeline.readMessages
+        replace(with: fresh, page: page)
+    }
+
+    private func replace(with fresh: Timeline, page: [ServerEvent]) {
+        history += 1
+        timeline = fresh
+        older = []
+        reachedStart = false
+        merge(page)
+        showRecent()
     }
 
     /// Whether the server turned this device away, which retrying would not change.
@@ -352,12 +408,14 @@ final class TimelineModel {
     // MARK: Events
 
     /// A replay can bring thousands of events, so they are taken in batches.
-    private func receive(_ event: ServerEvent) {
+    private func receive(_ event: ServerEvent, generation: Int) {
+        guard generation == self.generation else { return }
         pending.append(event)
         if event.type == .join || event.type == .leave { refreshStatus() }
         guard flushing == nil else { return }
+        let delay = batchDelay
         flushing = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(100))
+            try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
             self?.flush()
         }
@@ -525,9 +583,11 @@ final class TimelineModel {
         guard !loadingOlder else { return }
         loadingOlder = true
         defer { loadingOlder = false }
+        let history = history
         // What is already in memory comes first.
         if let first = events.first, first.seq < floor {
             await whenStill()
+            guard history == self.history else { return }
             let above = events.prefix { $0.seq < floor }
             floor = above.suffix(Self.pageSize).first?.seq ?? 0
             return
@@ -536,7 +596,10 @@ final class TimelineModel {
         do {
             let page = try await client().events(before: oldest, limit: Self.pageSize)
             await whenStill()
+            guard history == self.history else { return }
             if page.isEmpty { reachedStart = true }
+            // A skip ahead can leave the echo of a bubble to be found up here.
+            removeEchoed(page.sorted { $0.seq < $1.seq })
             older = TimelineLogic.merge(older, page)
             events = TimelineLogic.merge(older, timeline.events)
             floor = events.first?.seq ?? 0
@@ -588,6 +651,7 @@ final class TimelineModel {
         let peer = receiver(of: message, from: key)
         // Taken before it leaves: the event it becomes can arrive before the answer does.
         let after = max(timeline.lastSeq, pending.map(\.seq).max() ?? 0)
+        let restarts = outbox.restarts
         outbox.reject(key, nil)
         switch await deliver(message) {
         case .refused:
@@ -602,7 +666,8 @@ final class TimelineModel {
         case .failed(let failure):
             outbox.failed.append(
                 FailedMessage(
-                    message: message, peer: peer, origin: key, failure: failure, after: after))
+                    message: message, peer: peer, origin: key, failure: failure,
+                    after: outbox.restarts == restarts ? after : outbox.restartedAt))
             removeEchoed(events)
         case .sent:
             break
