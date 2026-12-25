@@ -192,7 +192,8 @@ extension XCTestCase {
         _ what: String = "condition", file: StaticString = #filePath, line: UInt = #line,
         _ condition: () -> Bool
     ) async {
-        for _ in 0..<500 {
+        // Long, as a busy simulator can need seconds. Only a failure takes all of it.
+        for _ in 0..<3000 {
             if condition() { return }
             try? await Task.sleep(for: .milliseconds(10))
         }

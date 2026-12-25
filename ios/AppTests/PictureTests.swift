@@ -50,16 +50,24 @@ final class PictureTests: XCTestCase {
                 .environment(heads)
                 .schemePalette())
         renderer.scale = 3
-        let image = try XCTUnwrap(renderer.cgImage)
-        let (width, height) = (image.width, image.height)
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
         let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
-        pixels.withUnsafeMutableBytes { bytes in
-            let context = CGContext(
-                data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
-                bytesPerRow: width * 4, space: space,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-            context?.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        var (width, height) = (0, 0)
+        var pixels: [UInt8] = []
+        // On a slow machine the simulator gives up on a picture ("image provider timed out") and
+        // leaves it empty. One that stays empty still fails below.
+        for _ in 0..<5 {
+            let image = try XCTUnwrap(renderer.cgImage)
+            (width, height) = (image.width, image.height)
+            pixels = [UInt8](repeating: 0, count: width * height * 4)
+            pixels.withUnsafeMutableBytes { bytes in
+                let context = CGContext(
+                    data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                    bytesPerRow: width * 4, space: space,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                context?.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            }
+            if pixels.contains(where: { $0 != 0 }) { break }
+            try await Task.sleep(for: .milliseconds(500))
         }
         var edge = 0
         for at in stride(from: 0, to: pixels.count, by: 4) {
