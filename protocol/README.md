@@ -72,7 +72,12 @@ A `404` `not_found` means that the mod is too old to know skins. Apps then go wi
 
 The server first sends the stored events after `after`, then new ones as they happen. Each event is one `data:` line holding the whole JSON object. A `: ping` comment arrives every 15 seconds. To resume, reconnect with the `seq` of the last event received.
 
-Before every connection, including reconnects, fetch the newest page of `events`. If it is not empty and its highest `seq` is lower than the last `seq` the app remembers, the server's data was replaced, for example by restoring a backup. Discard the cache and reload as on a first connection. An empty page means nothing by itself: events can expire.
+Before every connection, including reconnects, fetch the newest page of `events` and check that the server still has the same history. After a backup was restored it does not, and the app has to discard its cache and reload as on a first connection. That is the case when:
+
+- the page is not empty and its highest `seq` is lower than the last `seq` the app remembers, or
+- the event under that last `seq` now has another `time` or `type`, or is missing although older ones are there.
+
+If all of the page is newer than the last `seq`, ask for that one event with `before=<last seq + 1>&limit=1`. An answer with a lower `seq` means that it is missing. An empty answer, to either question, means nothing: events expire, and the cache stays.
 
 An app that is far behind can replace its cache with the newest page and start the stream after that page's highest `seq`. It can load older events with `before` instead of catching up on every event.
 

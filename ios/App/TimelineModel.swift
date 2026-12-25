@@ -305,21 +305,13 @@ final class TimelineModel {
     }
 
     /// Run before every connection: a restored or emptied server numbers its events from further
-    /// back, and would never send this phone anything again. Returns what to stream after.
+    /// back, and would never send this phone anything again, or has numbered other events the way
+    /// this phone's were. Returns what to stream after.
     private func catchUp(
         _ client: APIClient, after last: Int64, wasRead: Int64, generation: Int
     ) async throws -> Int64 {
-        let page: [ServerEvent]
-        do {
-            // A whole page: newer kinds this version cannot read are left out of the answer.
-            page = try await client.events(before: nil, limit: Self.pageSize)
-        } catch {
-            guard generation == self.generation else { throw CancellationError() }
-            // A device already turned away stays so: not reaching the server takes nothing back.
-            if link != .needsPairing && link != .notAllowed { link = .offline }
-            throw error
-        }
-        guard generation == self.generation else { throw CancellationError() }
+        // A whole page: newer kinds this version cannot read are left out of the answer.
+        let page = try await events(client, limit: Self.pageSize, generation: generation)
         // What is still in the batch counts towards what this phone has seen.
         flush()
         // Zero for an empty page, which says nothing: old events expire but keep their numbers.
@@ -332,9 +324,16 @@ final class TimelineModel {
                 timeline.lastReadSeq = timeline.lastSeq
                 save()
             }
-        } else if !page.isEmpty && newest < timeline.lastSeq {
-            startOver(with: page, newest: newest)
-            return newest
+        } else if !page.isEmpty {
+            // Asked in this order, so that a server whose numbers went back gets no second question.
+            var restored = newest < timeline.lastSeq
+            if !restored {
+                restored = try await replaced(client, page: page, newest: newest, generation: generation)
+            }
+            if restored {
+                startOver(with: page, newest: newest)
+                return newest
+            }
         }
         // Asked before the stream opens, so it cannot cover anything seen as it arrived. The
         // clocks of the phone and the server may disagree, so times cannot tell what was missed.
@@ -350,8 +349,52 @@ final class TimelineModel {
         return max(last, timeline.lastSeq)
     }
 
-    /// The server's numbers went back: nothing held here belongs to it any more, and this is a
-    /// first connection again.
+    /// A question asked before connecting, so its failure counts like that of the connection.
+    private func events(
+        _ client: APIClient, before: Int64? = nil, limit: Int, generation: Int
+    ) async throws -> [ServerEvent] {
+        let page: [ServerEvent]
+        do {
+            page = try await client.events(before: before, limit: limit)
+        } catch {
+            guard generation == self.generation else { throw CancellationError() }
+            // A device already turned away stays so: not reaching the server takes nothing back.
+            if link != .needsPairing && link != .notAllowed { link = .offline }
+            throw error
+        }
+        guard generation == self.generation else { throw CancellationError() }
+        return page
+    }
+
+    /// Whether the server now has something else under the number of the last event held, as after
+    /// a backup was restored and played past it. One event is always read the same, and old ones
+    /// expire without another taking their number, so no answer says nothing.
+    private func replaced(
+        _ client: APIClient, page: [ServerEvent], newest: Int64, generation: Int
+    ) async throws -> Bool {
+        guard let held = timeline.events.last, held.seq == timeline.lastSeq,
+            let oldest = page.map(\.seq).min()
+        else { return false }
+        func differs(_ there: ServerEvent) -> Bool {
+            there.time != held.time || there.type != held.type
+        }
+        // The page reaches back far enough to hold it. It was read once, so this version cannot
+        // have left it out as unreadable.
+        if oldest <= held.seq {
+            return page.first { $0.seq == held.seq }.map(differs) ?? true
+        }
+        // Too far behind, the page replaces what is held anyway.
+        guard newest - held.seq <= Self.replayLimit,
+            let there = try await events(
+                client, before: held.seq + 1, limit: 1, generation: generation
+            ).first
+        else { return false }
+        // An earlier one means that the number is now something this player does not get to see.
+        return there.seq < held.seq || (there.seq == held.seq && differs(there))
+    }
+
+    /// The server's numbers went back or were used again: nothing held here belongs to it any more,
+    /// and this is a first connection again.
     private func startOver(with page: [ServerEvent], newest: Int64) {
         var fresh = Timeline()
         // Not numbered, and the next status replaces it.

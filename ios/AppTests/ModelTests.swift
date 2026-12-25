@@ -220,13 +220,15 @@ final class TimelineModelTests: XCTestCase {
 
     func testAServerClockAheadStillMarksWhatWasMissed() async throws {
         try writeCache([Fixtures.event(1, time: nowMs)], read: 1)
+        older([Fixtures.event(1, time: nowMs)])
         server.reply("GET", "events", 200, Fixtures.page([Fixtures.event(3, time: nowMs + fiveMinutes)]))
         let model = await connected()
         push(2, time: nowMs + fiveMinutes)
         push(3, time: nowMs + fiveMinutes)
         await waitFor("events") { model.events.count == 3 }
         await waitFor("divider") { kinds(model) == ["day", "1", "new", "2", "3"] }
-        XCTAssertEqual(server.requests("GET", "events").last?.url?.query, "limit=50")
+        // The bound comes from the page. The second question is only whether event 1 is still there.
+        XCTAssertEqual(eventQueries, ["limit=50", "before=2&limit=1"])
     }
 
     func testAServerClockBehindDoesNotMarkWhatArrivesWhileWatching() async throws {
@@ -310,14 +312,15 @@ final class TimelineModelTests: XCTestCase {
 
     func testAnUnknownNewestKindStillLeavesADivider() async throws {
         try writeCache([Fixtures.event(1, time: nowMs)], read: 1)
+        older([Fixtures.event(1, time: nowMs)])
         let known = [3, 2].map { Fixtures.json(Fixtures.event($0, time: nowMs)) }.joined(separator: ",")
         server.reply("GET", "events", 200, #"{"events":[{"seq":4,"time":0,"type":"from_a_mod"},\#(known)]}"#)
         let model = await connected()
         push(2, time: nowMs)
         push(3, time: nowMs)
         await waitFor("divider") { kinds(model) == ["day", "1", "new", "2", "3"] }
-        // One event would be the unknown one, which is left out of the answer.
-        XCTAssertEqual(server.requests("GET", "events").last?.url?.query, "limit=50")
+        // The bound comes from the page. The second question is only whether event 1 is still there.
+        XCTAssertEqual(eventQueries, ["limit=50", "before=2&limit=1"])
     }
 
     func testMoreUnreadThanTheScreenHoldsKeepsTheDividerAtTheFirstOfThem() async throws {
@@ -609,6 +612,183 @@ final class TimelineModelTests: XCTestCase {
         XCTAssertEqual(streamQueries, ["after=0", "after=0"])
         await arrive([Fixtures.event(1)], at: model)
         XCTAssertEqual(model.feedUnread, 1)
+    }
+
+    // MARK: A backup that was played past
+
+    private func page(_ events: [ServerEvent]) {
+        server.reply("GET", "events", 200, Fixtures.page(events))
+    }
+
+    private func older(_ events: [ServerEvent], status: Int = 200) {
+        server.reply("GET", "events?before", status, Fixtures.page(events))
+    }
+
+    private var eventQueries: [String?] { server.requests("GET", "events").map { $0.url?.query } }
+
+    /// Connected with events 8 and 9 cached, against a server whose newest page is `newest`.
+    private func holding(_ newest: [ServerEvent]) async throws -> TimelineModel {
+        try writeCache([Fixtures.event(8), Fixtures.event(9)], read: 8)
+        page(newest)
+        return await connected()
+    }
+
+    private func assertStartedOver(
+        _ model: TimelineModel, _ seqs: [Int64], file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        XCTAssertEqual(model.events.map(\.seq), seqs, file: file, line: line)
+        // A first connection has nothing that was missed.
+        XCTAssertEqual(model.readUpTo, seqs.last, file: file, line: line)
+        XCTAssertEqual(streamQueries.last, "after=\(seqs.last!)", file: file, line: line)
+    }
+
+    private func assertKept(
+        _ model: TimelineModel, file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        XCTAssertEqual(model.events.map(\.seq), [8, 9], file: file, line: line)
+        XCTAssertEqual(try cached().lastReadSeq, 9, file: file, line: line)
+        XCTAssertEqual(streamQueries.last, "after=9", file: file, line: line)
+    }
+
+    func testAnotherTimeUnderTheLastNumberStartsOver() async throws {
+        let model = try await holding([
+            Fixtures.event(10), Fixtures.event(9, time: 99_000), Fixtures.event(8),
+        ])
+        try assertStartedOver(model, [8, 9, 10])
+        XCTAssertEqual(model.events[1].time, 99_000)
+        XCTAssertEqual(eventQueries.count, 1)
+    }
+
+    func testAnotherTypeUnderTheLastNumberStartsOver() async throws {
+        let model = try await holding([Fixtures.event(9, "join"), Fixtures.event(8)])
+        XCTAssertEqual(model.events.map(\.type), [.chat, .join])
+        XCTAssertEqual(eventQueries.count, 1)
+    }
+
+    func testAPageThatReachesPastTheLastNumberWithoutItStartsOver() async throws {
+        let model = try await holding([Fixtures.event(11), Fixtures.event(8)])
+        try assertStartedOver(model, [8, 11])
+        XCTAssertEqual(eventQueries.count, 1)
+    }
+
+    func testTheSameEventInThePageAsksNothingMore() async throws {
+        let model = try await holding([
+            Fixtures.event(10), Fixtures.event(9, player: "Samuel"), Fixtures.event(8),
+        ])
+        // A player who changed the name since is no other event.
+        XCTAssertEqual(model.events.map(\.seq), [8, 9])
+        XCTAssertEqual(streamQueries, ["after=9"])
+        XCTAssertEqual(eventQueries.count, 1)
+    }
+
+    /// A newer mod may send kinds of events that this version leaves out of a page.
+    func testKindsThisVersionCannotReadDoNotCountAsMissing() async throws {
+        try writeCache([Fixtures.event(8), Fixtures.event(9)], read: 9)
+        let unknown = #"{"seq":10,"time":10000,"type":"weather"}"#
+        let known = [Fixtures.event(11), Fixtures.event(9), Fixtures.event(8)].map(Fixtures.json)
+        server.reply(
+            "GET", "events", 200,
+            #"{"events":[\#(known[0]),\#(unknown),\#(known[1]),\#(known[2])]}"#)
+        let model = await connected()
+        try assertKept(model)
+    }
+
+    func testAPageOfNewerEventsAsksAboutTheLastOneAndKeepsIt() async throws {
+        older([Fixtures.event(9)])
+        // Far apart, as when others' private messages used the numbers in between.
+        let model = try await holding([Fixtures.event(900), Fixtures.event(400)])
+        XCTAssertEqual(eventQueries, ["limit=50", "before=10&limit=1"])
+        XCTAssertEqual(model.events.map(\.seq), [8, 9])
+        XCTAssertEqual(streamQueries, ["after=9"])
+    }
+
+    func testAnotherEventBehindAPageOfNewerOnesStartsOver() async throws {
+        older([Fixtures.event(9, time: 99_000)])
+        let model = try await holding([Fixtures.event(12), Fixtures.event(11)])
+        try assertStartedOver(model, [11, 12])
+    }
+
+    func testNothingUnderTheLastNumberAnyMoreStartsOver() async throws {
+        older([Fixtures.event(7)])
+        let model = try await holding([Fixtures.event(12), Fixtures.event(11)])
+        try assertStartedOver(model, [11, 12])
+    }
+
+    /// Old events expire.
+    func testNoAnswerAboutTheLastOneKeepsTheCache() async throws {
+        older([])
+        let model = try await holding([Fixtures.event(12), Fixtures.event(11)])
+        XCTAssertEqual(model.events.map(\.seq), [8, 9])
+        XCTAssertEqual(streamQueries, ["after=9"])
+        XCTAssertEqual(eventQueries.count, 2)
+    }
+
+    func testTooFarBehindAsksNothingMore() async throws {
+        older([Fixtures.event(7)])
+        let model = try await holding([Fixtures.event(3000)])
+        XCTAssertEqual(model.events.map(\.seq), [3000])
+        XCTAssertEqual(eventQueries.count, 1)
+        // Skipped ahead, not started over: what was read still counts.
+        XCTAssertEqual(model.readUpTo, 8)
+    }
+
+    func testTwoThousandBehindStillAsksAboutTheLastOne() async throws {
+        older([Fixtures.event(9)])
+        let model = try await holding([Fixtures.event(2009)])
+        XCTAssertEqual(eventQueries, ["limit=50", "before=10&limit=1"])
+        XCTAssertEqual(model.events.map(\.seq), [8, 9])
+    }
+
+    func testOneMoreThanTwoThousandBehindAsksNothingMore() async throws {
+        older([Fixtures.event(9)])
+        let model = try await holding([Fixtures.event(2010)])
+        XCTAssertEqual(eventQueries, ["limit=50"])
+        XCTAssertEqual(model.events.map(\.seq), [2010])
+    }
+
+    func testAFailedQuestionAboutTheLastEventIsOfflineAndRetried() async throws {
+        try writeCache([Fixtures.event(8), Fixtures.event(9)], read: 9)
+        page([Fixtures.event(12), Fixtures.event(11)])
+        older([], status: 500)
+        let model = model()
+        model.start()
+        await waitFor("offline") { model.link == .offline }
+        XCTAssertEqual(streamQueries, [])
+        older([Fixtures.event(9)])
+        await waitFor("online") { model.link == .online && !server.requests("GET", "stream").isEmpty }
+        try assertKept(model)
+        model.stop()
+    }
+
+    private func refusedAboutTheLastEvent(_ status: Int, _ refusal: LinkState) async throws {
+        try writeCache([Fixtures.event(8), Fixtures.event(9)], read: 9)
+        page([Fixtures.event(12), Fixtures.event(11)])
+        older([], status: status)
+        let model = model()
+        model.start()
+        await waitFor("refused") { model.link == refusal }
+        XCTAssertEqual(streamQueries, [])
+        XCTAssertEqual(model.events.map(\.seq), [8, 9])
+        model.stop()
+    }
+
+    func testARefusedQuestionAboutTheLastEventAsksToPairAgain() async throws {
+        try await refusedAboutTheLastEvent(401, .needsPairing)
+    }
+
+    func testAForbiddenQuestionAboutTheLastEventSaysSo() async throws {
+        try await refusedAboutTheLastEvent(403, .notAllowed)
+    }
+
+    func testAReconnectFindsABackupThatWasPlayedPast() async {
+        let model = await connected()
+        await arrive([Fixtures.event(6)], at: model)
+        older([Fixtures.event(6, time: 99_000)])
+        page([Fixtures.event(8, time: 99_100), Fixtures.event(7, time: 99_050)])
+        await reconnect(model)
+        XCTAssertEqual(model.events.map(\.seq), [7, 8])
+        XCTAssertEqual(eventQueries.suffix(2), ["limit=50", "before=7&limit=1"])
+        XCTAssertEqual(streamQueries.last, "after=8")
     }
 
     // MARK: Too far behind

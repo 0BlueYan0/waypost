@@ -88,7 +88,8 @@ final class FakeServer: @unchecked Sendable {
         requests.filter { $0.httpMethod == method && $0.url?.path.hasSuffix("/" + name) == true }
     }
 
-    /// A reply for one `host` wins over the one for every server.
+    /// A reply for one `host` wins over the one for every server. The name `events?before` answers
+    /// only for a page of older events.
     func reply(
         _ method: String, _ name: String, _ status: Int, _ body: String = "",
         retryAfter: Int? = nil, etag: String? = nil, host: String = ""
@@ -151,6 +152,11 @@ final class FakeServer: @unchecked Sendable {
                 if server.down { throw URLError(.notConnectedToInternet) }
                 let name = request.url?.lastPathComponent ?? ""
                 let key = "\(request.httpMethod ?? "") \(name)"
+                if request.url?.query?.contains("before=") == true,
+                    let older = server.replies[" \(key)?before"]
+                {
+                    return older
+                }
                 return server.replies["\(request.url?.host ?? "") \(key)"] ?? server.replies[" \(key)"]
             }
             while server.isHeld(request) { try await Task.sleep(for: .milliseconds(10)) }
