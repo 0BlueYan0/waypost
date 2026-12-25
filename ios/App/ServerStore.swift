@@ -10,6 +10,14 @@ struct SavedServer: Codable, Hashable, Identifiable {
     var player: Player
 }
 
+/// A tapped notification the screen has yet to act on.
+struct LinkRequest: Equatable {
+    /// Tapping the same one again asks again.
+    let id = UUID()
+    let server: UUID
+    let target: LinkTarget
+}
+
 /// The question before a saved server moves to another host.
 struct AddressSwitch: Identifiable, Equatable {
     let id = UUID()
@@ -23,6 +31,9 @@ struct AddressSwitch: Identifiable, Equatable {
 final class ServerStore {
     private(set) var servers: [SavedServer] = []
     private(set) var model: TimelineModel?
+    /// The notifications of the server on screen.
+    private(set) var notice: NoticeModel?
+    private(set) var linked: LinkRequest?
     /// Called when the server on screen is reached again after it could not be.
     @ObservationIgnored var onReconnect: (() -> Void)?
     private var active = false
@@ -36,6 +47,8 @@ final class ServerStore {
     private var switchAnswer: CheckedContinuation<Bool, Never>?
     /// Kept while the app runs.
     private var outboxes: [UUID: Outbox] = [:]
+    /// Kept while the app runs, one for each server.
+    private var notices: [UUID: NoticeModel] = [:]
     /// The server limits failed pairings for everyone, so the wait is for one address.
     private var pairWait: (address: String, until: Date)?
     private let now: () -> Date
@@ -83,6 +96,35 @@ final class ServerStore {
         model?.stop()
         show(server)
         save()
+    }
+
+    /// A link from outside. Any web page can make one, so it only changes what is shown: a pairing
+    /// link fills the form, the others show a server that is saved here.
+    func follow(_ link: AppLink) {
+        switch link {
+        case .pair(let base, let code):
+            pairing = PairPrefill(address: base.absoluteString, code: code)
+        case .chat(let server, let player):
+            show(.chat(player), of: server)
+        case .feed(let server):
+            show(.feed, of: server)
+        }
+    }
+
+    private func show(_ target: LinkTarget, of server: UUID) {
+        // Pairing is not interrupted.
+        guard pairing == nil, servers.contains(where: { $0.id == server }) else { return }
+        // What the link closes on the way is not saved.
+        notice?.leave()
+        select(server)
+        linked = LinkRequest(server: server, target: target)
+    }
+
+    /// What a link asks to see of `server`, once.
+    func takeLink(for server: UUID) -> LinkTarget? {
+        guard let linked, linked.server == server else { return nil }
+        self.linked = nil
+        return linked.target
     }
 
     /// Adds the server, or replaces the token and address of one already here.
@@ -143,6 +185,8 @@ final class ServerStore {
             deleteCache(server.id)
             servers.append(server)
         }
+        // Another token, and maybe another account, with settings of its own.
+        notices[server.id] = nil
         show(server)
         save()
         pairing = nil
@@ -179,7 +223,9 @@ final class ServerStore {
         if model?.server.id == id {
             model?.discard()
             model = nil
+            notice = nil
         }
+        notices[id] = nil
         servers.removeAll { $0.id == id }
         outboxes[id] = nil
         tokens.remove(for: id)
@@ -261,6 +307,14 @@ final class ServerStore {
         model.onServerName = { [weak self] name in self?.rename(server.id, to: name) }
         model.onReconnect = { [weak self] in self?.onReconnect?() }
         self.model = model
+        let notice =
+            notices[server.id]
+            ?? NoticeModel(
+                client: APIClient(
+                    baseURL: server.address, token: tokens.token(for: server.id),
+                    transport: makeTransport { _ in }))
+        notices[server.id] = notice
+        self.notice = notice
         if active { model.start() }
     }
 

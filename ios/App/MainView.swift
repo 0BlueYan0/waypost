@@ -23,6 +23,12 @@ struct Place: Equatable {
         notice = true
     }
 
+    /// What a tapped notification opens to, with nothing over it. The chat itself follows once the
+    /// name of the other player is known.
+    mutating func show(_ target: LinkTarget) {
+        self = Place(tab: target == .feed ? .feed : .messages)
+    }
+
     /// Whether that visit is still on screen, so that its answer may move on to a conversation.
     func isStillWriting(_ visit: UUID) -> Bool {
         chat == .new(visit)
@@ -81,11 +87,18 @@ struct MainView: View {
     @State private var room: Int? = 1
     /// Counts up each time the field of the feed should get the keyboard.
     @State private var composeRequest = 0
+    /// The chat of a tapped notification, while the phone does not know the other name yet.
+    @State private var pendingChat = PendingChat()
 
     @Environment(\.palette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var gated: Bool { model.link == .needsPairing || model.link == .notAllowed }
+
+    /// Those of the server on screen, once it has said that it can send any.
+    private var notice: NoticeModel? {
+        store.notice.flatMap { $0.available ? $0 : nil }
+    }
 
     var body: some View {
         ZStack {
@@ -103,9 +116,9 @@ struct MainView: View {
                     .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                     .zIndex(1)
             }
-            if place.notice && !gated {
+            if place.notice && !gated, let notice {
                 NoticeScreen(
-                    store: store, model: model, openMenu: { menu = .server },
+                    model: model, notice: notice, openMenu: { menu = .server },
                     back: { place.notice = false })
                 .accessibilityHidden(menu != nil)
                 .transition(reduceMotion ? .opacity : .move(edge: .trailing))
@@ -121,6 +134,23 @@ struct MainView: View {
         .fontDesign(.rounded)
         .onChange(of: place.screen(gated: gated), initial: true) { _, screen in
             model.screen = screen
+        }
+        .onChange(of: model.link, initial: true) { _, link in
+            guard link == .online, let notice = store.notice else { return }
+            Task { await notice.load() }
+        }
+        .onChange(of: store.linked, initial: true) { openLink() }
+        .onChange(of: model.events.count) { openPending() }
+        .onChange(of: model.online) { openPending() }
+        .onChange(of: model.link) { openPending() }
+        .onChange(of: elsewhere) { openPending() }
+        .task(id: model.link == .online ? pendingChat.request : nil) {
+            guard model.link == .online, pendingChat.peer != nil else { return }
+            await pendingChat.expire()
+        }
+        // A server that went back to an older mod takes the page with it.
+        .onChange(of: notice == nil) { _, gone in
+            if gone { place.notice = false }
         }
         .onChange(of: gated) {
             guard gated else { return }
@@ -169,8 +199,8 @@ struct MainView: View {
         switch place.tab {
         case .home:
             HomeView(
-                model: model, room: $room, openMenu: { menu = .server }, go: go, openChat: openChat,
-                showPlayers: showPlayers)
+                model: model, notice: notice, room: $room, openMenu: { menu = .server }, go: go,
+                openChat: openChat, showPlayers: showPlayers, openNotice: openNotice)
         case .feed:
             ActivityView(
                 model: model, composeRequest: composeRequest, openMenu: { menu = $0 }, pick: pick,
@@ -200,17 +230,55 @@ struct MainView: View {
         }
     }
 
+    private func openLink() {
+        guard let target = store.takeLink(for: model.server.id), !gated else { return }
+        menu = nil
+        showingPlayers = false
+        confirmingRemoval = false
+        place.show(target)
+        if case .chat(let player) = target {
+            pendingChat.ask(player)
+        } else {
+            pendingChat.cancel()
+        }
+        openPending()
+    }
+
+    /// Whether the person has turned to something else since the tap.
+    private var elsewhere: Bool {
+        menu != nil || showingPlayers || confirmingRemoval || store.pairing != nil
+    }
+
+    private func openPending() {
+        guard !gated,
+            let player = pendingChat.take(
+                online: model.online, events: model.events, me: model.server.player,
+                link: model.link, elsewhere: elsewhere)
+        else { return }
+        openChat(player)
+    }
+
+    private func openNotice() {
+        pendingChat.cancel()
+        menu = nil
+        showingPlayers = false
+        place.openNotice()
+    }
+
     private func go(_ tab: AppTab) {
+        pendingChat.cancel()
         place = Place(tab: tab)
         menu = nil
     }
 
     private func newMessage() {
+        pendingChat.cancel()
         place.chat = .new(UUID())
     }
 
     private func openChat(_ player: Player) {
         guard player.uuid != model.server.player.uuid else { return }
+        pendingChat.cancel()
         showingPlayers = false
         menu = nil
         place.notice = false
@@ -343,6 +411,20 @@ struct MainView: View {
                 }
             }
             MenuDivider()
+            if let notice, !gated {
+                MenuRow(title: Text("Notifications"), bold: true, action: openNotice) {
+                    IconView(.bell, size: 22, weight: 2.2).padding(.horizontal, -5)
+                }
+                .overlay(alignment: .trailing) {
+                    if notice.state == .failed {
+                        AlertMark().padding(.trailing, 12).allowsHitTesting(false)
+                    }
+                }
+                .accessibilityValue(
+                    notice.state == .failed
+                        ? Text("The address of Bark no longer works") : Text(verbatim: ""))
+                MenuDivider()
+            }
             MenuRow(
                 title: Text("Join a server"), color: palette.accentText,
                 action: {

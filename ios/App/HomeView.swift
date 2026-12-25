@@ -18,11 +18,14 @@ import SwiftUI
 /// Three rooms side by side, the living room in the middle.
 struct HomeView: View {
     let model: TimelineModel
+    /// `nil` on a server that cannot send any, which has no bell.
+    let notice: NoticeModel?
     @Binding var room: Int?
     let openMenu: () -> Void
     let go: (AppTab) -> Void
     let openChat: (Player) -> Void
     let showPlayers: () -> Void
+    let openNotice: () -> Void
 
     var body: some View {
         HomeScene(home: self)
@@ -61,7 +64,7 @@ private struct HomeScene: View {
                     Group {
                         LeftRoom().id(0)
                         livingRoom.id(1)
-                        RightRoom().id(2)
+                        RightRoom(bell: bell, open: home.openNotice).id(2)
                     }
                     .frame(width: screen.size.width, height: screen.size.height)
                 }
@@ -73,6 +76,15 @@ private struct HomeScene: View {
             .defaultScrollAnchor(UnitPoint(x: Double(current) / 2, y: 0), for: .initialOffset)
         }
         .ignoresSafeArea()
+    }
+
+    private var bell: NoticeBell? {
+        switch home.notice?.state {
+        case nil: nil
+        case .off: .quiet
+        case .on: .ringing
+        case .failed: .broken
+        }
     }
 
     private var header: some View {
@@ -98,6 +110,20 @@ private struct HomeScene: View {
             }
             .accessibilityHidden(true)
             arrow(.next, "Room on the right", to: current + 1)
+                // The bell that needs a look is out of sight from the other rooms.
+                .overlay(alignment: .topTrailing) {
+                    if bell == .broken && current != 2 {
+                        Circle()
+                            .fill(palette.badge.color)
+                            .frame(width: 12, height: 12)
+                            .padding(.top, Metrics.small)
+                            .padding(.trailing, Metrics.tight)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .accessibilityValue(
+                    bell == .broken && current != 2
+                        ? Text("The address of Bark no longer works") : Text(verbatim: ""))
         }
     }
 

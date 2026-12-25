@@ -45,6 +45,15 @@ final class ScreenTests: XCTestCase {
         XCTAssertTrue(place.notice)
     }
 
+    func testALinkShowsItsTabWithNothingOverIt() {
+        var place = Place(tab: .home, chat: .player(sam), notice: true)
+        place.show(.chat(sam.uuid))
+        XCTAssertEqual(place, Place(tab: .messages))
+        place.notice = true
+        place.show(.feed)
+        XCTAssertEqual(place, Place(tab: .feed))
+    }
+
     func testNoUnreadCountShowsWhileOutOfReach() {
         XCTAssertEqual(Unread.shown(3, link: .online), 3)
         XCTAssertEqual(Unread.shown(3, link: .connecting), 3)

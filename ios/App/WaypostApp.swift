@@ -27,9 +27,7 @@ struct WaypostApp: App {
                     }
                 }
                 .onOpenURL { url in
-                    // Any web page can make this link, so it only fills the form.
-                    guard let link = PairLink.parse(url) else { return }
-                    store.pairing = PairPrefill(address: link.base.absoluteString, code: link.code)
+                    if let link = AppLink.parse(url) { store.follow(link) }
                 }
         }
     }

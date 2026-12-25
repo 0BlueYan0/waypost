@@ -191,8 +191,31 @@ struct LeftRoom: View {
     }
 }
 
-/// The empty frames, the desk and the chair.
+/// How the bell on the desk looks.
+enum NoticeBell: Equatable {
+    case quiet, ringing, broken
+}
+
+/// The mark on whatever leads to an address that stopped working.
+struct AlertMark: View {
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        Text(verbatim: "!")
+            .font(.system(size: 15, weight: .bold, design: .rounded))
+            .foregroundStyle(.white)
+            .frame(width: 24, height: 24)
+            .background(palette.badge.color, in: Circle())
+            .accessibilityHidden(true)
+    }
+}
+
+/// The empty frames, the desk and the chair, and the bell that opens the notifications.
 struct RightRoom: View {
+    /// `nil` for a server without notifications.
+    var bell: NoticeBell? = nil
+    var open: () -> Void = {}
+
     var body: some View {
         RoomStage(wall: \.wallR) {
             Layers(layers: [
@@ -207,8 +230,36 @@ struct RightRoom: View {
                 fill(rect(108, 500, 98, 78, r: 22), \.sofa),
                 fill(rect(102, 584, 110, 24, r: 12), \.sofa2),
             ])
+            .accessibilityHidden(true)
+            if let bell { button(bell).offset(x: 84, y: 366) }
         }
-        .accessibilityHidden(true)
+    }
+
+    private func button(_ bell: NoticeBell) -> some View {
+        var layers = [
+            fill(circle(66, 22, 7), \.pole),
+            fill(Path(svg: "M26 66a40 40 0 0 1 80 0z"), \.shade),
+            fill(rect(16, 66, 100, 14, r: 7), \.pole),
+        ]
+        if bell == .ringing {
+            layers.append(stroke(Path(svg: "M22 40c-6-10-4-22 4-30M110 40c6-10 4-22-4-30"), \.shade, 5))
+        }
+        return Button(action: open) {
+            ZStack(alignment: .bottom) {
+                Layers(layers: layers)
+                    .frame(width: 132, height: 116, alignment: .topLeading)
+                PillLabel(.bell, Text("Notifications"))
+            }
+            .frame(width: 132, height: 116)
+            .overlay(alignment: .topTrailing) {
+                if bell == .broken { AlertMark().padding(.top, 16).padding(.trailing, 14) }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.steady)
+        .accessibilityLabel("Notifications")
+        .accessibilityValue(
+            bell == .broken ? Text("The address of Bark no longer works") : Text(verbatim: ""))
     }
 }
 
