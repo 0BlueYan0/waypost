@@ -20,6 +20,9 @@ targets:
     platform: iOS
     sources:
       - path: App
+      # The Chinese of deaths and advancements, shared with the mod. Release builds need it too.
+      - path: ../protocol/game-text.zh-Hant.json
+        buildPhase: resources
       # Test data for `-sample` and the unit tests. Release builds exclude it below.
       - path: ../protocol/samples
         type: folder

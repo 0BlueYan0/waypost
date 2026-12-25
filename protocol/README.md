@@ -4,7 +4,7 @@ How the phone apps talk to the server mod. `samples/` has one file for every mes
 
 ## Requests
 
-Everything is JSON in UTF-8 over HTTPS. Paths start with `/api/v1`, except the pairing page. They come after the public address, which may have a path of its own: `https://a.example/x` becomes `https://a.example/x/api/v1/status`. Every request except pairing needs `Authorization: Bearer <token>`.
+Everything is JSON in UTF-8 over HTTPS. Paths start with `/api/v1`, except the pairing page. They come after the public address, which may have a path of its own: `https://a.example/x` becomes `https://a.example/x/api/v1/status`. Every request except pairing and `/map/` needs `Authorization: Bearer <token>`.
 
 | Method and path | Request | Response |
 |---|---|---|
@@ -14,6 +14,13 @@ Everything is JSON in UTF-8 over HTTPS. Paths start with `/api/v1`, except the p
 | `GET /api/v1/events?before=<seq>&limit=<1..200>` | | `200` `events-response`, newest first |
 | `GET /api/v1/stream?after=<seq>` | | `200` `text/event-stream`, see `stream.txt` |
 | `GET /api/v1/skins` | optional `If-None-Match` header | `200` `skins-response` with an `ETag` header, or `304` |
+| `GET /api/v1/map` | | `200` `map-response` |
+| `POST /api/v1/map/session` | | `200` `map-session-response` |
+| `GET /map/...` | the cookie `waypost_map` | the web map, see below |
+| `GET /api/v1/push` | | `200` `push-response` or `push-off-response` |
+| `PUT /api/v1/push` | `push-request` | `204` |
+| `POST /api/v1/push/test` | `push-test-request` | `204` once the notification service took it |
+| `DELETE /api/v1/push` | | `204`, also when there was nothing to turn off |
 | `POST /api/v1/chat` | `chat-request` | `202` |
 | `POST /api/v1/msg` | `msg-request`, `to` is a player name | `202` |
 | `DELETE /api/v1/device` | | `204`, the token stops working |
@@ -68,6 +75,39 @@ The `ETag` changes only when the content does, also over a restart of the server
 
 A `404` `not_found` means that the mod is too old to know skins. Apps then go without them.
 
+## Map
+
+The map is the website of BlueMap on the same server, which the mod passes on under `/map/`. BlueMap itself has no login, so it should only listen on `127.0.0.1`.
+
+`maps` lists the maps in the order of BlueMap, with the names its owner gave them. `players` has everyone BlueMap shows, `map` is the map they are on. A player who is online but not in it is hidden, or in a world without a map. BlueMap does not say which.
+
+`/map/` takes a cookie instead of the token, because a web page cannot add the token to everything it loads. `map/session` makes one. Set it as `waypost_map` for the host of the public address, with the path `/map/` after the path of that address, `Secure`, `HttpOnly` and `SameSite=Strict`. It lasts `maxAge` seconds and opens nothing but the map. Without a valid cookie the answer is `401`: ask for another one. Only `GET` and `HEAD` are answered.
+
+A `404` with `no_map`, or with `not_found` from a mod that is too old, means that there is no map.
+
+## Notifications
+
+The settings belong to one device. `methods` are the ways this server can send, and apps ignore those they do not know. `method` is the one in use. Only `bark` exists so far, with the address the Bark app shows as `url`: `https://`, a host and the key. The mod does not connect to private addresses.
+
+`state` is `off`, `on`, or `failed` when Bark no longer knows the key. The settings are kept then, and nothing is sent until a `PUT` brings another `url`.
+
+`PUT` replaces all of the settings. Without `url` the stored one stays, which is a `bad_request` if there is none. The first `PUT` turns notifications on, so apps send a test before it. The test uses the stored `url` if it has none of its own, and changes nothing.
+
+| Field | Sends when |
+|---|---|
+| `msg` | somebody sends the player a `/msg` |
+| `mention` | the name of the player is in the public chat of somebody else |
+| `follow` | one of `followed` joins, at most 50 players |
+| `death`, `advancement` | anybody dies or earns an advancement |
+
+Nothing is sent while the player is in the game. `language` is `zh-Hant` or `en`. The text of the message is part of the notification, so the notification service can read it.
+
+Tapping a notification opens `waypost://chat?s=<server id>&p=<uuid of the other player>` or `waypost://feed?s=<server id>`. Any web page can make such a link, so apps may only show something for it, never send.
+
+## Game text
+
+`game-text.zh-Hant.json` has Traditional Chinese for common deaths, mobs and advancements, by translation key. Mobs are by their English name. The mod uses it for notifications and the apps for the timeline.
+
 ## Stream
 
 The server first sends the stored events after `after`, then new ones as they happen. Each event is one `data:` line holding the whole JSON object. A `: ping` comment arrives every 15 seconds. To resume, reconnect with the `seq` of the last event received.
@@ -90,18 +130,21 @@ The body is `{"error": "<code>"}`.
 | Status | Code | Meaning |
 |---|---|---|
 | 400 | `bad_request` | Missing or invalid input |
+| 400 | `bad_url` | Not an address of Bark |
 | 401 | `unauthorized` | No token, or it was revoked. Pair again |
 | 403 | `not_allowed` | The player is banned or not on the whitelist |
 | 404 | `unknown_player` | Nobody with that name is online or has paired |
+| 404 | `no_map` | BlueMap is not there or does not answer |
 | 404 | `not_found` | No such path |
 | 405 | `method_not_allowed` | The path does not take that method |
 | 410 | `code_expired` | The pairing code is wrong, used or expired |
 | 413 | `too_long` | The message is longer than 256 characters, or the request is larger than 16 KB |
 | 429 | `rate_limited` | Too many requests, or 64 streams are already open |
 | 500 | `internal` | The server failed. Its log says why |
+| 502 | `push_failed` | The notification service refused the test or could not be reached |
 
 Lengths are counted in UTF-16 code units, like Minecraft does: `length()` in Java and Kotlin, `utf16.count` in Swift.
 
-Each device can send 5 messages in 10 seconds. The whole server accepts 10 failed pairing attempts a minute.
+Each device can send 5 messages in 10 seconds and 5 test notifications in a minute. The whole server accepts 10 failed pairing attempts a minute.
 
-A `429` from one of these two limits has a `Retry-After` header: the whole number of seconds, at least 1, until that limit has room for one more. A `429` without it, such as for too many open streams or pairings at once, means that the time is not known.
+A `429` from one of these limits has a `Retry-After` header: the whole number of seconds, at least 1, until that limit has room for one more. A `429` without it, such as for too many open streams or pairings at once, means that the time is not known.

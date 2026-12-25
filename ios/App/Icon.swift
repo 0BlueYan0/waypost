@@ -39,6 +39,14 @@ enum Icon: CaseIterable {
     case settings
     case key
     case qrCode
+    case bell
+    case layers
+    case nav
+    case mapOff
+    case eye
+    case aim
+    case download
+    case mention
 
     var path: String {
         switch self {
@@ -79,6 +87,14 @@ enum Icon: CaseIterable {
         case .settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 4.500a2.500 2.500 0 1 0 0 5a2.500 2.500 0 0 0 0-5zM9 14.500a2.500 2.500 0 1 0 0 5a2.500 2.500 0 0 0 0-5z"
         case .key: "M8.500 10.500a4 4 0 1 0 0 8a4 4 0 0 0 0-8zM11.500 12l7.500-7.500M16 7.500l2.500 2.500"
         case .qrCode: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 14h2v2h-2zM16 17h2v3h-2zM20 18v2"
+        case .bell: "M6 16v-5a6 6 0 0 1 12 0v5l1.500 2h-15zM10 21h4"
+        case .layers: "M12 3.500l9 4.500-9 4.500L3 8zM4 12.500l8 4 8-4M4 16.500l8 4 8-4"
+        case .nav: "M20 4L3.500 11l7 2.500L13 20.500z"
+        case .mapOff: "M3 3l18 18M9 5l6 2 5-2v11M4 7v13l5-2 6 2 2.500-1M9 9v9M15 7v4"
+        case .eye: "M2.500 12S6 5.500 12 5.500 21.500 12 21.500 12 18 18.500 12 18.500 2.500 12 2.500 12zM12 9a3 3 0 1 0 0 6a3 3 0 0 0 0-6z"
+        case .aim: "M12 5a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM12 2v4M12 18v4M2 12h4M18 12h4"
+        case .download: "M12 4v11M7 11l5 5 5-5M5 20h14"
+        case .mention: "M16 12a4 4 0 1 0-1.200 2.900M16 8v5.500a2.500 2.500 0 0 0 5 0V12a9 9 0 1 0-3.500 7.100"
         }
     }
 }

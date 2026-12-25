@@ -13,6 +13,14 @@ public enum APIError: Error, Equatable, Sendable {
     case unknownPlayer
     case codeExpired
     case tooLong
+    /// There is no web map, or the mod is too old to have one.
+    case noMap
+    /// The mod is too old for what was asked.
+    case notSupported
+    /// Not an address of Bark.
+    case badURL
+    /// The notification service refused the test or could not be reached.
+    case pushFailed
     /// How long the server says to wait, from 1 to 60 seconds, when it says so.
     case rateLimited(retryAfter: Int?)
     case server(status: Int)
@@ -27,14 +35,18 @@ public enum APIError: Error, Equatable, Sendable {
 
     init(status: Int, body: Data, retryAfter: Int?) {
         switch status {
+        case 400 where Self.code(in: body) == "bad_url": self = .badURL
         case 400: self = .badRequest
         case 401: self = .unauthorized
         case 403: self = .notAllowed
         // A wrong address also gives 404, so only the server's own code means a missing player.
         case 404 where Self.code(in: body) == "unknown_player": self = .unknownPlayer
+        case 404 where Self.code(in: body) == "no_map": self = .noMap
         case 410: self = .codeExpired
         case 413: self = .tooLong
         case 429: self = .rateLimited(retryAfter: retryAfter)
+        // A proxy in front of the server answers 502 too.
+        case 502 where Self.code(in: body) == "push_failed": self = .pushFailed
         default: self = .server(status: status)
         }
     }
@@ -197,22 +209,76 @@ public struct APIClient: Sendable, CustomStringConvertible, CustomDebugStringCon
         return SkinList(skins: skins, etag: response.etag)
     }
 
+    /// The maps of the server and who is on which.
+    public func map() async throws -> MapOverview {
+        try await mapAnswer(MapOverview.self, request("GET", "map"))
+    }
+
+    /// A cookie for `mapAddress`, as a web page cannot send the token with all it loads.
+    public func mapSession() async throws -> MapSession {
+        try await mapAnswer(MapSession.self, request("POST", "map/session"))
+    }
+
+    /// Where the web map is.
+    public var mapAddress: URL { address("/map/") }
+
+    public func push() async throws -> PushStatus {
+        do {
+            let request = request("GET", "push")
+            return try decode(PushStatus.self, from: await perform(request, expecting: 200))
+        } catch APIError.server(status: 404) {
+            throw APIError.notSupported
+        }
+    }
+
+    /// Replaces all of the settings. The first call turns notifications on. Without `url` the
+    /// server keeps the address it has.
+    public func setPush(url: String?, language: String, settings: PushSettings) async throws {
+        let body = PushRequest(url: url, language: language, settings: settings)
+        _ = try await perform(send("PUT", "push", body), expecting: 204)
+    }
+
+    /// Sends one notification, to `url` or to the stored address, and changes nothing.
+    public func testPush(url: String?, language: String) async throws {
+        let body = PushRequest(url: url, language: language, settings: nil)
+        _ = try await perform(send("POST", "push/test", body), expecting: 204)
+    }
+
+    public func deletePush() async throws {
+        _ = try await perform(request("DELETE", "push"), expecting: 204)
+    }
+
     public func unpair() async throws {
         _ = try await perform(request("DELETE", "device"), expecting: 204)
+    }
+
+    /// A 404 of an old mod has another code, and means the same here.
+    private func mapAnswer<Value: Decodable>(
+        _ type: Value.Type, _ request: URLRequest
+    ) async throws -> Value {
+        do {
+            return try decode(type, from: await perform(request, expecting: 200))
+        } catch APIError.server(status: 404) {
+            throw APIError.noMap
+        }
+    }
+
+    private func address(_ suffix: String, query: [URLQueryItem] = []) -> URL {
+        var address = URLComponents(url: baseURL, resolvingAgainstBaseURL: true) ?? URLComponents()
+        // The public address may have a path of its own, with or without a trailing slash.
+        var path = address.percentEncodedPath
+        while path.hasSuffix("/") { path.removeLast() }
+        address.percentEncodedPath = path + suffix
+        address.queryItems = query.isEmpty ? nil : query
+        address.fragment = nil
+
+        return address.url ?? baseURL
     }
 
     private func request(
         _ method: String, _ name: String, query: [URLQueryItem] = [], authorized: Bool = true
     ) -> URLRequest {
-        var address = URLComponents(url: baseURL, resolvingAgainstBaseURL: true) ?? URLComponents()
-        // The public address may have a path of its own, with or without a trailing slash.
-        var path = address.percentEncodedPath
-        while path.hasSuffix("/") { path.removeLast() }
-        address.percentEncodedPath = path + "/api/v1/" + name
-        address.queryItems = query.isEmpty ? nil : query
-        address.fragment = nil
-
-        var request = URLRequest(url: address.url ?? baseURL)
+        var request = URLRequest(url: address("/api/v1/" + name, query: query))
         request.httpMethod = method
         if authorized, let token {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -223,7 +289,13 @@ public struct APIClient: Sendable, CustomStringConvertible, CustomDebugStringCon
     private func post(
         _ name: String, _ body: [String: String], authorized: Bool = true
     ) throws -> URLRequest {
-        var request = request("POST", name, authorized: authorized)
+        try send("POST", name, body, authorized: authorized)
+    }
+
+    private func send(
+        _ method: String, _ name: String, _ body: some Encodable, authorized: Bool = true
+    ) throws -> URLRequest {
+        var request = request(method, name, authorized: authorized)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(body)
         return request

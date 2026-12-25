@@ -15,6 +15,13 @@ enum OpenChat: Equatable {
 struct Place: Equatable {
     var tab = AppTab.home
     var chat: OpenChat?
+    /// The notifications of this server, which cover the tabs like a chat does.
+    var notice = false
+
+    mutating func openNotice() {
+        chat = nil
+        notice = true
+    }
 
     /// Whether that visit is still on screen, so that its answer may move on to a conversation.
     func isStillWriting(_ visit: UUID) -> Bool {
@@ -23,7 +30,7 @@ struct Place: Equatable {
 
     /// What counts as read, which the model has to be told.
     func screen(gated: Bool) -> Screen {
-        if gated { return .other }
+        if gated || notice { return .other }
         switch chat {
         case .player(let player): return .chat(player.uuid)
         case .new: return .other
@@ -83,7 +90,7 @@ struct MainView: View {
     var body: some View {
         ZStack {
             base
-                .accessibilityHidden(menu != nil || (place.chat != nil && !gated))
+                .accessibilityHidden(menu != nil || ((place.chat != nil || place.notice) && !gated))
             if let chat = place.chat, !gated {
                 chatScreen(chat)
                     // With the field's own 12, 28 from the edge of the screen. On the keyboard,
@@ -96,11 +103,20 @@ struct MainView: View {
                     .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                     .zIndex(1)
             }
+            if place.notice && !gated {
+                NoticeScreen(
+                    store: store, model: model, openMenu: { menu = .server },
+                    back: { place.notice = false })
+                .accessibilityHidden(menu != nil)
+                .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+                .zIndex(1)
+            }
             if let menu {
                 menuLayer(menu).zIndex(2)
             }
         }
         .animation(.easeOut(duration: 0.25), value: place.chat)
+        .animation(.easeOut(duration: 0.25), value: place.notice)
         .foregroundStyle(palette.ink)
         .fontDesign(.rounded)
         .onChange(of: place.screen(gated: gated), initial: true) { _, screen in
@@ -109,6 +125,7 @@ struct MainView: View {
         .onChange(of: gated) {
             guard gated else { return }
             place.chat = nil
+            place.notice = false
             menu = nil
             showingPlayers = false
         }
@@ -163,7 +180,7 @@ struct MainView: View {
                 model: model, openMenu: { menu = .server }, openChat: openChat,
                 newMessage: newMessage)
         case .map:
-            LaterScreen(model: model, quests: false, openMenu: { menu = .server })
+            MapScreen(store: store, model: model, openMenu: { menu = .server })
         case .quests:
             LaterScreen(model: model, quests: true, openMenu: { menu = .server })
         }
@@ -196,6 +213,7 @@ struct MainView: View {
         guard player.uuid != model.server.player.uuid else { return }
         showingPlayers = false
         menu = nil
+        place.notice = false
         place.chat = .player(player)
     }
 
@@ -274,6 +292,8 @@ struct MainView: View {
                 .topTrailing
             } else if gated {
                 .topLeading
+            } else if place.notice {
+                .topTrailing
             } else {
                 switch place.tab {
                 case .feed: .top
@@ -460,7 +480,7 @@ private struct GateScreen: View {
 }
 
 /// The map and the quests, which are not there yet.
-private struct LaterScreen: View {
+struct LaterScreen: View {
     let model: TimelineModel
     let quests: Bool
     let openMenu: () -> Void

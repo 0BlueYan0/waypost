@@ -119,6 +119,11 @@ jobs:
             echo "The release build contains the test data"
             exit 1
           fi
+          # Without the table every death and advancement silently stays in English.
+          if ! unzip -Z1 out/Waypost-unsigned.ipa | grep '/game-text\.zh-Hant\.json$'; then
+            echo "The release build lacks game-text.zh-Hant.json"
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@v7
         with:

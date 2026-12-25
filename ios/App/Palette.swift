@@ -35,6 +35,7 @@ struct Palette: Hashable, Sendable {
     let tv, screen, shade, pole, plant, pot, paper, paperInk, pinBg, pinInk: Paint
     let land, hill, water, road, node, nodeLine, done, note1, note2, note3, noteInk: Paint
     let glow, dim, moonlight, moon: Paint
+    let mapEdge, mapLoad, markBg, markInk, switchOff, knob, sun, sunInk, string: Paint
 
     static func value(dark: Bool, lightsOut: Bool) -> Palette {
         Palette(dark: dark, lightsOut: lightsOut)
@@ -118,6 +119,16 @@ struct Palette: Hashable, Sendable {
         note2 = room(0xFFD466, 0xF0C452, 0x665D3F, 0x786E42)
         note3 = room(0xBFE6C8, 0x9CCFAB, 0x4C657C, 0x4E7489)
         noteInk = room(0x4A3220, 0x3A2718, 0x1E1614, 0x1D1613)
+
+        mapEdge = pick(0xFFFFFF, 0x6F7592)
+        mapLoad = pick(0xDDE1F0, 0x232635)
+        markBg = pick(0x1A1C2B, 0x1A1C2B)
+        markInk = pick(0xFFFFFF, 0xFFFFFF)
+        switchOff = pick(0xC3C7D8, 0x4A4F66)
+        knob = pick(0xFFFFFF, 0xFFFFFF)
+        sun = pick(0xFFD466, 0xF0B62E)
+        sunInk = pick(0x3A2700, 0x2B1D00)
+        string = pick(0xB8322F, 0xF0807A)
 
         // Out, the lamp has no halo and the moon shines in instead.
         glow =

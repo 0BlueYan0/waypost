@@ -1,0 +1,30 @@
+{
+  "maps": [
+    {
+      "id": "world",
+      "name": "world (overworld)"
+    },
+    {
+      "id": "world_aether_the_aether",
+      "name": "world (aether:the_aether)"
+    }
+  ],
+  "players": [
+    {
+      "uuid": "6f1c2f5e-8f0b-4c55-9d1e-2b7a4c0d9e11",
+      "name": "Alex",
+      "map": "world_aether_the_aether",
+      "x": -0.5,
+      "y": 80.0,
+      "z": -8.5
+    },
+    {
+      "uuid": "b3a7d0c4-1e62-4f7f-8a35-90c1d2e3f405",
+      "name": "Sam",
+      "map": "world",
+      "x": 5.5,
+      "y": 64.0,
+      "z": 9.5
+    }
+  ]
+}

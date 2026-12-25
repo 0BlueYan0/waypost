@@ -34,6 +34,17 @@ final class ScreenTests: XCTestCase {
         XCTAssertEqual(Place(tab: .feed, chat: .player(sam)).screen(gated: true), .other)
     }
 
+    func testNothingIsReadBehindTheNotifications() {
+        XCTAssertEqual(Place(tab: .feed, notice: true).screen(gated: false), .other)
+    }
+
+    func testOpeningTheNotificationsClosesTheChat() {
+        var place = Place(tab: .feed, chat: .player(sam))
+        place.openNotice()
+        XCTAssertNil(place.chat)
+        XCTAssertTrue(place.notice)
+    }
+
     func testNoUnreadCountShowsWhileOutOfReach() {
         XCTAssertEqual(Unread.shown(3, link: .online), 3)
         XCTAssertEqual(Unread.shown(3, link: .connecting), 3)

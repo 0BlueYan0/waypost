@@ -48,6 +48,23 @@ final class GameTextTests: XCTestCase {
             GameText.advancement(key: "advancements.husbandry.netherite_hoe.title", text: "x"), "認真的農夫")
     }
 
+    /// The table is a resource shared with the mod. Without it everything would still pass as English.
+    func testTheSharedTableIsInTheApp() {
+        XCTAssertEqual(GameText.deaths.count, 64)
+        XCTAssertEqual(GameText.mobs.count, 43)
+        XCTAssertEqual(GameText.advancements.count, 86)
+    }
+
+    func testAnUnreadableTableIsEmptyAndNotACrash() throws {
+        let broken = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).json")
+        try Data(#"{"deaths":1}"#.utf8).write(to: broken)
+        defer { try? FileManager.default.removeItem(at: broken) }
+        for url in [nil, broken, broken.appendingPathExtension("missing")] {
+            let tables = GameText.tables(at: url)
+            XCTAssertTrue(tables.deaths.isEmpty && tables.mobs.isEmpty && tables.advancements.isEmpty)
+        }
+    }
+
     func testEveryTemplateHasOnlyNumberedPlaceholders() {
         for (key, template) in GameText.deaths {
             let rest = template.replacingOccurrences(

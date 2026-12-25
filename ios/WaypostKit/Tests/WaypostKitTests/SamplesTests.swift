@@ -8,7 +8,7 @@ struct SamplesTests {
     /// Fails on a sample nobody checks, so a new protocol message cannot slip past the app.
     @Test func everySampleFileIsUnderstood() async throws {
         let names = try Samples.names()
-        #expect(names.count >= 24)
+        #expect(names.count >= 33)
         for name in names {
             switch name {
             case "stream.txt":
@@ -30,6 +30,41 @@ struct SamplesTests {
                 try checkBody(transport, name)
             case "pair-response.json":
                 try await checkPairResponse()
+            case "map-response.json":
+                let overview = try await answering(name).map()
+                #expect(overview.maps.map(\.id) == ["world", "world_aether_the_aether"])
+                #expect(overview.maps.map(\.name) == ["world (overworld)", "world (aether:the_aether)"])
+                #expect(overview.players.map(\.player.name) == ["Alex", "Sam"])
+                #expect(overview.players.map(\.map) == ["world_aether_the_aether", "world"])
+                #expect(overview.players.first.map { [$0.x, $0.y, $0.z] } == [-0.5, 80, -8.5])
+            case "map-session-response.json":
+                let session = try await answering(name).mapSession()
+                #expect(session.cookie == "q83vEjRWeJCrze8SNFZ4kKvN7xI0VniQq83vEjRWeJA")
+                #expect(session.maxAge == 3600)
+            case "push-off-response.json":
+                let status = try await answering(name).push()
+                #expect(status.methods == ["bark"])
+                #expect(status.state == .off)
+                #expect(status.url == nil)
+                #expect(status.settings == PushSettings())
+            case "push-response.json":
+                let status = try await answering(name).push()
+                #expect(status.methods == ["bark"])
+                #expect(status.state == .on)
+                #expect(status.url == "https://api.day.app/AbCdEf123456")
+                #expect(status.settings == (try sampleSettings()))
+            case "push-request.json":
+                let transport = FakeTransport(204)
+                try await APIClient(baseURL: base, token: "t", transport: transport)
+                    .setPush(
+                        url: "https://api.day.app/AbCdEf123456", language: "zh-Hant",
+                        settings: try sampleSettings())
+                try checkBody(transport, name)
+            case "push-test-request.json":
+                let transport = FakeTransport(204)
+                try await APIClient(baseURL: base, token: "t", transport: transport)
+                    .testPush(url: "https://api.day.app/AbCdEf123456", language: "zh-Hant")
+                try checkBody(transport, name)
             case "status-response.json":
                 let client = APIClient(
                     baseURL: base, token: "t", transport: FakeTransport(200, try Samples.data(name)))
@@ -59,6 +94,18 @@ struct SamplesTests {
         }
     }
 
+    private func answering(_ name: String) throws -> APIClient {
+        APIClient(baseURL: base, token: "t", transport: FakeTransport(200, try Samples.data(name)))
+    }
+
+    private func sampleSettings() throws -> PushSettings {
+        let sam = try JSONDecoder().decode(
+            Player.self,
+            from: Data(#"{"uuid":"b3a7d0c4-1e62-4f7f-8a35-90c1d2e3f405","name":"Sam"}"#.utf8))
+        return PushSettings(
+            msg: true, mention: true, follow: true, death: false, advancement: false, followed: [sam])
+    }
+
     private func checkBody(_ transport: FakeTransport, _ name: String) throws {
         let body = try #require(transport.requests.first?.httpBody)
         #expect(try canonicalJSON(body) == canonicalJSON(Samples.data(name)), "\(name)")
@@ -82,6 +129,9 @@ struct SamplesTests {
             "error-code-expired.json": (410, .codeExpired),
             "error-too-long.json": (413, .tooLong),
             "error-rate-limited.json": (429, .rateLimited(retryAfter: nil)),
+            "error-bad-url.json": (400, .badURL),
+            "error-no-map.json": (404, .noMap),
+            "error-push-failed.json": (502, .pushFailed),
         ]
         let (status, expected) = try #require(cases[name], "no expectation for \(name)")
         let client = APIClient(
