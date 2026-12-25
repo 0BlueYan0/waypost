@@ -9,9 +9,7 @@ struct WaypostApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(store: store)
-                // Around everything, so that sheets get it too.
-                .environment(heads)
+            RootView(store: store, heads: heads)
                 .preferredColorScheme(Self.sampleScheme)
                 .onChange(of: scenePhase, initial: true) { _, phase in
                     // Set here, where both exist, and before anything connects.
@@ -64,8 +62,14 @@ struct WaypostApp: App {
 
 private struct RootView: View {
     @Bindable var store: ServerStore
+    let heads: Heads
 
     var body: some View {
+        // Around everything, so that sheets get it too.
+        Group { page }.environment(store.heads(over: heads))
+    }
+
+    @ViewBuilder private var page: some View {
         if let model = store.model {
             MainView(store: store, model: model)
                 .environment(\.skins, model.skins)

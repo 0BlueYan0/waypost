@@ -34,6 +34,9 @@ final class ServerStore {
     /// The notifications of the server on screen.
     private(set) var notice: NoticeModel?
     private(set) var linked: LinkRequest?
+    /// Set while the demo is on screen. It is in no list and keeps nothing.
+    private(set) var demo: DemoServer?
+    @ObservationIgnored private var demoHeads: Heads?
     /// Called when the server on screen is reached again after it could not be.
     @ObservationIgnored var onReconnect: (() -> Void)?
     private var active = false
@@ -171,6 +174,7 @@ final class ServerStore {
             }
         }
         try tokens.set(result.token, for: server.id)
+        leaveDemo()
 
         // The old model must not write its events back after the cache is deleted.
         if model?.server.id == server.id { model?.discard() } else { model?.stop() }
@@ -192,6 +196,50 @@ final class ServerStore {
         pairing = nil
         // Only now that the new one is kept, and not waited for: the old server may be gone.
         if let replaced { Task { try? await replaced.unpair() } }
+    }
+
+    var isDemo: Bool { demo != nil }
+
+    /// Only while there is no server.
+    func enterDemo(language: String = Bundle.main.preferredLocalizations.first ?? "en") {
+        guard servers.isEmpty, demo == nil else { return }
+        pairing = nil
+        let demo = DemoServer(language: language)
+        self.demo = demo
+        demoHeads = Heads(pictures: DemoServer.heads)
+        let model = TimelineModel(
+            server: demo.server, token: DemoServer.token, cache: nil, seed: demo.seed,
+            makeTransport: { demo.reporting($0) }, outbox: Outbox(now: now))
+        self.model = model
+        notice = client(for: demo.server).map { NoticeModel(client: $0, language: language) }
+        if active { model.start() }
+    }
+
+    func leaveDemo() {
+        guard demo != nil else { return }
+        model?.discard()
+        model = nil
+        notice = nil
+        demo = nil
+        demoHeads = nil
+    }
+
+    /// The heads the screens of this moment show. Those of the demo never ask the web.
+    func heads(over real: Heads) -> Heads {
+        // Asking `demo`, which is observed, so that the screen hears of the change.
+        demo == nil ? real : demoHeads ?? real
+    }
+
+    /// How to ask a server, without its token leaving here. `nil` when this device has none.
+    func client(for server: SavedServer) -> APIClient? {
+        if let demo, demo.server.id == server.id {
+            return APIClient(baseURL: server.address, token: DemoServer.token, transport: demo)
+        }
+        // The saved address: the token was given out for it, and the caller may hold an old one.
+        guard let saved = servers.first(where: { $0.id == server.id }) else { return nil }
+        return tokens.token(for: saved.id).map {
+            APIClient(baseURL: saved.address, token: $0, transport: makeTransport { _ in })
+        }
     }
 
     func answerSwitch(_ yes: Bool) {
@@ -307,12 +355,8 @@ final class ServerStore {
         model.onServerName = { [weak self] name in self?.rename(server.id, to: name) }
         model.onReconnect = { [weak self] in self?.onReconnect?() }
         self.model = model
-        let notice =
-            notices[server.id]
-            ?? NoticeModel(
-                client: APIClient(
-                    baseURL: server.address, token: tokens.token(for: server.id),
-                    transport: makeTransport { _ in }))
+        // Without a token there is nothing to ask, and the screen asks for pairing.
+        let notice = notices[server.id] ?? client(for: server).map { NoticeModel(client: $0) }
         notices[server.id] = notice
         self.notice = notice
         if active { model.start() }

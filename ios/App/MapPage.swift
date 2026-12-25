@@ -7,24 +7,17 @@ import WebKit
 
 /// A page that can be put on screen.
 @MainActor
-protocol MapSurface: MapWeb {
+protocol MapSurface: MapReporting {
     var view: UIView { get }
-    var report: (MapReport) -> Void { get set }
 }
 
-/// Where the map tab gets its client and its page. Samples put their own here, since they have no
-/// token in the keychain and no web map to load.
+/// Where the map tab gets its page. Samples put their own here, since they have no web map to
+/// load.
 @MainActor
 enum MapSource {
-    static var client: (SavedServer) -> APIClient? = { server in
-        KeychainTokenStore().token(for: server.id).map { token in
-            APIClient(
-                baseURL: server.address, token: token,
-                transport: URLSessionTransport(onConnection: { _ in }))
-        }
-    }
-
-    static var page: (MapAddress) -> any MapSurface = { MapPage(address: $0) }
+    static var page: (MapAddress) -> any MapReporting = { MapPage(address: $0) }
+    /// Told of a new map, for a sample to set it up.
+    static var made: @MainActor (MapModel, any MapReporting) -> Void = { _, _ in }
 }
 
 /// The web page of BlueMap in a web view that keeps nothing on the device. It only does what
@@ -182,8 +175,10 @@ enum MapHolder {
     /// `nil` without a way to ask the server.
     static func model(for timeline: TimelineModel, store: ServerStore) -> MapModel? {
         watch()
-        guard let client = MapSource.client(timeline.server) else { return nil }
+        guard let client = store.client(for: timeline.server) else { return nil }
         return keeper.model(for: timeline, current: { [weak store] in store?.model }) {
+            // The demo draws its own page and remembers nothing.
+            if let demo = DemoMap.model(for: timeline, store: store) { return demo }
             let page = MapSource.page(MapAddress(client.mapAddress))
             let key = "map.last.\(timeline.server.id.uuidString.lowercased())"
             let model = MapModel(
@@ -193,6 +188,7 @@ enum MapHolder {
                     get: { UserDefaults.standard.string(forKey: key) },
                     set: { UserDefaults.standard.set($0, forKey: key) }))
             page.report = { [weak model] in model?.report($0) }
+            MapSource.made(model, page)
             return model
         }
     }

@@ -37,6 +37,54 @@ final class ScreenshotTests: XCTestCase {
         states("large", Self.largeText)
     }
 
+    /// From a phone without a server into the demo, through all of it and out again. Real buttons
+    /// and screens, which the tests of the models do not reach.
+    @MainActor
+    func testTheWholeDemo() {
+        // `-pair` starts a sample with no server.
+        let app = launch(["-sample", "-pair"])
+        let manual = app.buttons["輸入"].firstMatch
+        XCTAssertTrue(manual.waitForExistence(timeout: 20))
+        allowCamera()
+        shoot(app, "shot-demo-pair-light")
+        manual.tap()
+        XCTAssertTrue(app.textFields.firstMatch.waitForExistence(timeout: 5))
+        shoot(app, "shot-demo-code-light")
+        app.buttons["先看看示範"].firstMatch.tap()
+
+        XCTAssertTrue(element(app, containing: "在線 3").waitForExistence(timeout: 20))
+        settle(app)
+        shoot(app, "shot-demo-home-light")
+        openTab(app, "feed")
+        XCTAssertTrue(element(app, containing: "新內容").waitForExistence(timeout: 10))
+        settle(app)
+        shoot(app, "shot-demo-feed-light")
+        openTab(app, "messages")
+        let sam = element(app, containing: "Sam")
+        XCTAssertTrue(sam.waitForExistence(timeout: 5))
+        shoot(app, "shot-demo-pm-light")
+        sam.tap()
+        XCTAssertTrue(app.buttons["返回"].firstMatch.waitForExistence(timeout: 5))
+        settle(app)
+        shoot(app, "shot-demo-chat-light")
+        app.buttons["返回"].firstMatch.tap()
+
+        openTab(app, "map")
+        XCTAssertTrue(app.buttons["回到自己"].firstMatch.waitForExistence(timeout: 20))
+        XCTAssertFalse(app.buttons["切換伺服器"].exists)
+        // Sam walks, so the screen never comes to rest.
+        Thread.sleep(forTimeInterval: 1)
+        shoot(app, "shot-demo-map-light")
+        openTab(app, "quests")
+        XCTAssertTrue(element(app, containing: "工作台").waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["切換伺服器"].exists)
+        settle(app)
+        shoot(app, "shot-demo-quest-light")
+
+        app.buttons["離開示範"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["先看看示範"].firstMatch.waitForExistence(timeout: 10))
+    }
+
     private static let largeText = [
         "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM",
     ]

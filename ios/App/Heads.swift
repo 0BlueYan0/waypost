@@ -281,6 +281,18 @@ final class Heads {
         self.fetch = fetch
     }
 
+    /// For the demo: its pictures are here from the start and never age, so nothing is read,
+    /// written or downloaded.
+    convenience init(pictures: [String: Data]) {
+        self.init(folder: URL.temporaryDirectory.appending(path: "no-heads")) { _ in
+            throw URLError(.unsupportedURL)
+        }
+        for (code, data) in pictures {
+            images[code] = HeadPicture.decode(data)
+            fetched[code] = .distantFuture
+        }
+    }
+
     /// Nothing is downloaded while the app is not in front.
     func setActive(_ active: Bool) {
         guard active != self.active else { return }

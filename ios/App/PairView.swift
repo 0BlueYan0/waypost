@@ -146,6 +146,9 @@ struct PairView: View {
                             .disabled(waiting)
                         }
                     }
+                    if offersDemo {
+                        PrimaryButton(secondary: true, action: { store.enterDemo() }) { demoLabel }
+                    }
                 }
                 .padding(.horizontal, Metrics.edge)
                 // From the edge of the screen, home indicator or not.
@@ -372,6 +375,31 @@ struct PairView: View {
             }
             .clipped()
             .accessibilityHidden(true)
+            // Room for the button, also where the door gives way altogether.
+            .frame(minHeight: offersDemo ? 88 : 0)
+            .overlay(alignment: .bottom) {
+                if offersDemo {
+                    Button(action: { store.enterDemo() }) {
+                        HStack(spacing: Metrics.small) { demoLabel }
+                            .font(.system(.body, design: .rounded, weight: .bold))
+                            .padding(.horizontal, 20)
+                            .frame(minHeight: 48)
+                            .foregroundStyle(palette.pinInk.color)
+                            .background(palette.pinBg.color, in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.steady)
+                    .padding(.bottom, 24)
+                }
+            }
+    }
+
+    /// Only where there is no server yet, and not while pairing.
+    private var offersDemo: Bool { !cancellable && store.servers.isEmpty && !form.busy }
+
+    @ViewBuilder private var demoLabel: some View {
+        IconView(.eye, size: 24, weight: 2.1)
+        Text("Look at the demo first")
     }
 
     // MARK: Shared

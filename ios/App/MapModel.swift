@@ -111,6 +111,12 @@ protocol MapWeb: AnyObject {
     func close()
 }
 
+/// A page that can be heard.
+@MainActor
+protocol MapReporting: MapWeb {
+    var report: (MapReport) -> Void { get set }
+}
+
 enum MapStatus: Equatable {
     case loading, ready, noMap
     /// Out of reach, or the page does not come up.

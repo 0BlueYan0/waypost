@@ -135,6 +135,7 @@ private struct LiveMap: View {
     let openMenu: () -> Void
 
     @Environment(\.palette) private var palette
+    @Environment(\.demo) private var demo
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var sheet: MapSheet?
 
@@ -143,6 +144,8 @@ private struct LiveMap: View {
             palette.mapLoad.color.ignoresSafeArea()
             if let surface = map.web as? any MapSurface {
                 MapPageView(surface: surface).ignoresSafeArea()
+            } else if let web = map.web as? DemoMapWeb {
+                DemoMapView(web: web, me: timeline.server.player).ignoresSafeArea()
             }
             // BlueMap keeps the followed player in the middle of its page.
             if map.following && map.status == .ready {
@@ -177,19 +180,22 @@ private struct LiveMap: View {
 
     private var header: some View {
         WrapLayout(placement: .leading, spacing: Metrics.small, lineSpacing: Metrics.small) {
-            Button(action: openMenu) {
-                HStack(spacing: Metrics.tight) {
-                    Text(verbatim: timeline.server.name).lineLimit(1)
-                    IconView(.chevron, size: 18, weight: 2.8)
+            // The demo is not a server among others.
+            if !demo {
+                Button(action: openMenu) {
+                    HStack(spacing: Metrics.tight) {
+                        Text(verbatim: timeline.server.name).lineLimit(1)
+                        IconView(.chevron, size: 18, weight: 2.8)
+                    }
+                    .padding(.leading, Metrics.edge)
+                    .padding(.trailing, 12)
+                    .frame(minHeight: Metrics.field)
+                    .modifier(MapCard(radius: 24))
                 }
-                .padding(.leading, Metrics.edge)
-                .padding(.trailing, 12)
-                .frame(minHeight: Metrics.field)
-                .modifier(MapCard(radius: 24))
+                .buttonStyle(.steady)
+                .accessibilityLabel("Switch server")
+                .accessibilityValue(Text(verbatim: timeline.server.name))
             }
-            .buttonStyle(.steady)
-            .accessibilityLabel("Switch server")
-            .accessibilityValue(Text(verbatim: timeline.server.name))
             if let name = map.mapName {
                 Button {
                     sheet = .maps

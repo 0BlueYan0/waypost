@@ -16,14 +16,8 @@ import WaypostKit
 enum SampleData {
     /// Faces for the screenshots and the tests, 8 by 8. Alex's is a file as mc-heads.net sent it,
     /// Sam's was drawn for this.
-    static let alexHead = Data(
-        base64Encoded:
-            "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAA3UlEQVQYlVWPMUsCcRiHn//pdWJQeohGS1NjfQi3PkBtkd/BJieHEBqagkZvaRIhGos2h4O2XAyk5AZFTEqh9/TC7m2ooXumHzzwg8dEvVvlj2pjnYua8B/zNhgoQD47SYiPsAhAemPZJeVuEekOtm1jWVOiaJN8bs73+Bmrcvp76ZiAk+M74riAYwL4mtEJihjxPU3nXM4vr3nql9ku7RIuFlydxaxm76Qyzlp9mNnjdRTTbBxyUHZ56Hxyc7+i99IG8T1VEX3sD1VFElt8T434ngJk948SFWG3BcAPgdFjvkVdxEEAAAAASUVORK5CYII="
-    )!
-    static let samHead = Data(
-        base64Encoded:
-            "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAhElEQVR42mOMser5z4AHMMEYrz48wq9g2RQjhgktInAJGJsxxqrn/5l3K7DqNhGKYGB4s2/B/1+/fv2/VmHzX0PD5L+Ghgmc/2bfgv8sDAwMDHp6Vig6YfwjbgwMjG/2LYD74tObNwwMDAwMfCIItzBF5ZyDc55tu8LwbNsVOD8q5xwDACqFNNNd7DryAAAAAElFTkSuQmCC"
-    )!
+    static let alexHead = DemoServer.alexHead
+    static let samHead = DemoServer.samHead
 
     @MainActor
     static func heads(arguments: [String]) -> Heads? {
@@ -76,6 +70,19 @@ enum SampleData {
         if arguments.contains("-switch") {
             store.pairing = PairPrefill(address: "https://new.invalid", code: "ABCD2345")
         }
+        // The island of the demo stands for the web map, which a sample does not have.
+        MapSource.page = { _ in DemoMapWeb(players: server.status.online) }
+        if server.design && !server.offline {
+            // The design shows the map while it follows Sam: one press looks, two follow.
+            MapSource.made = { [weak store] model, page in
+                (page as? DemoMapWeb)?.onReady = { [weak model, weak page] in
+                    (page as? DemoMapWeb)?.onReady = {}
+                    guard let sam = store?.model?.online.first(where: { $0.name == "Sam" }) else { return }
+                    model?.tap(sam)
+                    model?.tap(sam)
+                }
+            }
+        }
         return store
     }
 }
@@ -92,6 +99,24 @@ private struct SampleServer: Sendable {
     var design: Bool { arguments.contains("-design") }
     /// How this server turns the device away, if it does.
     var refusal: Int? { arguments.contains("-repair") ? 401 : arguments.contains("-blocked") ? 403 : nil }
+
+    /// The players of the design, standing where those of the demo stand.
+    var map: Data {
+        let players = status.online.map { player in
+            let place = DemoMap.place(player.name, step: 0)
+            return #"{"uuid":"\#(player.uuid.uuidString)","name":"\#(player.name)","map":"\#(DemoMap.id)","x":\#(place.x),"y":64,"z":\#(place.y)}"#
+        }
+        return Data(
+            #"{"maps":[{"id":"\#(DemoMap.id)","name":"Demo Island"}],"players":[\#(players.joined(separator: ","))]}"#
+                .utf8)
+    }
+
+    /// Notifications that are set up, with Sam and someone who is away followed.
+    var push: Data {
+        Data(
+            #"{"methods":["bark"],"state":"on","url":"https://api.day.app/AbCdEf123456","msg":true,"mention":true,"follow":true,"death":false,"advancement":false,"followed":[\#(DesignSample.sam),{"uuid":"00000000-0000-0000-0000-000000000014","name":"Mia"}]}"#
+                .utf8)
+    }
 
     func skins() throws -> Data {
         guard design else { return Self.data("skins-response.json") }
@@ -216,6 +241,15 @@ private struct SampleTransport: HTTPTransport {
             let page = server.events.filter { $0.seq < before }.suffix(50).reversed()
             let body = try JSONEncoder().encode(["events": Array(page)])
             return HTTPReply(body: body, status: 200)
+        case ("GET", "map"):
+            guard server.design else {
+                return HTTPReply(body: Data(#"{"error":"no_map"}"#.utf8), status: 404)
+            }
+            return HTTPReply(body: server.map, status: 200)
+        case ("POST", "session"):
+            return HTTPReply(body: Data(#"{"cookie":"sample","maxAge":3600}"#.utf8), status: 200)
+        case ("GET", "push") where server.design: return HTTPReply(body: server.push, status: 200)
+        case ("PUT", "push"), ("POST", "test"): return HTTPReply(body: Data(), status: 204)
         case ("DELETE", _): return HTTPReply(body: Data(), status: 204)
         default: return HTTPReply(body: Data(), status: 202)
         }

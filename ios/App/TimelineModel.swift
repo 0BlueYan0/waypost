@@ -197,7 +197,8 @@ final class TimelineModel {
     @ObservationIgnored var onReconnect: (() -> Void)?
 
     private let token: String?
-    private let cache: URL
+    /// `nil` for the demo, which leaves no file.
+    private let cache: URL?
     private let makeTransport: TransportFactory
     private var timeline: Timeline
     /// Pages loaded by scrolling up, and what the cache dropped since. Never written to disk.
@@ -221,7 +222,7 @@ final class TimelineModel {
     private var answered = false
 
     init(
-        server: SavedServer, token: String?, cache: URL,
+        server: SavedServer, token: String?, cache: URL?, seed: Timeline = Timeline(),
         makeTransport: @escaping TransportFactory, outbox: Outbox = Outbox()
     ) {
         self.server = server
@@ -230,8 +231,8 @@ final class TimelineModel {
         self.makeTransport = makeTransport
         self.outbox = outbox
         timeline =
-            (try? Data(contentsOf: cache)).flatMap { try? JSONDecoder().decode(Timeline.self, from: $0) }
-            ?? Timeline()
+            cache.flatMap { try? Data(contentsOf: $0) }
+            .flatMap { try? JSONDecoder().decode(Timeline.self, from: $0) } ?? seed
         events = timeline.events
         online = timeline.lastOnline ?? []
         skins = timeline.skins ?? [:]
@@ -566,7 +567,7 @@ final class TimelineModel {
     }
 
     private func save() {
-        guard !discarded, let data = try? JSONEncoder().encode(timeline) else { return }
+        guard !discarded, let cache, let data = try? JSONEncoder().encode(timeline) else { return }
         // Private messages are in here: unreadable until the phone was unlocked once.
         try? data.write(to: cache, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }

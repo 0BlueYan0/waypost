@@ -128,6 +128,12 @@ struct MainView: View {
                 menuLayer(menu).zIndex(2)
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if store.isDemo {
+                DemoBanner(join: { store.pairing = PairPrefill() }, leave: { store.leaveDemo() })
+            }
+        }
+        .environment(\.demo, store.isDemo)
         .animation(.easeOut(duration: 0.25), value: place.chat)
         .animation(.easeOut(duration: 0.25), value: place.notice)
         .foregroundStyle(palette.ink)
@@ -212,7 +218,11 @@ struct MainView: View {
         case .map:
             MapScreen(store: store, model: model, openMenu: { menu = .server })
         case .quests:
-            LaterScreen(model: model, quests: true, openMenu: { menu = .server })
+            if store.isDemo {
+                DemoQuestScreen()
+            } else {
+                LaterScreen(model: model, quests: true, openMenu: { menu = .server })
+            }
         }
     }
 
@@ -496,7 +506,14 @@ struct ServerButton: View {
     var large = false
     let action: () -> Void
 
+    @Environment(\.demo) private var demo
+
     var body: some View {
+        // The demo is not a server among others.
+        if !demo { button }
+    }
+
+    private var button: some View {
         Button(action: action) {
             HStack(spacing: large ? Metrics.small : Metrics.tight) {
                 Text(verbatim: name)
