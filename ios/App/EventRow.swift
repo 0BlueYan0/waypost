@@ -79,10 +79,10 @@ struct EventRow: View {
     private var spokenPrivate: String {
         let from = display(event.player)
         let to = display(event.to)
-        let time = Date(timeIntervalSince1970: Double(event.time) / 1000)
-            .formatted(.dateTime.hour().minute())
-        return [String(localized: "Private message, \(from) to \(to)"), event.text ?? "", time]
-            .joined(separator: ", ")
+        return [
+            String(localized: "Private message, \(from) to \(to)"), event.text ?? "", ClockTime.text(event.time),
+        ]
+        .joined(separator: ", ")
     }
 
     private var mine: Bool { event.player?.uuid == me.uuid }
@@ -202,6 +202,16 @@ struct EventRow: View {
     }
 }
 
+/// Always 21:22, as in the design, whatever clock the phone is set to.
+enum ClockTime {
+    static func text(_ milliseconds: Int64, timeZone: TimeZone = .current) -> String {
+        Date(timeIntervalSince1970: Double(milliseconds) / 1000).formatted(
+            Date.VerbatimFormatStyle(
+                format: "\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)",
+                timeZone: timeZone, calendar: Calendar(identifier: .gregorian)))
+    }
+}
+
 /// The time of an event, in the small gray digits of the design.
 struct TimeLabel: View {
     let time: Int64
@@ -211,7 +221,7 @@ struct TimeLabel: View {
     init(_ time: Int64) { self.time = time }
 
     var body: some View {
-        Text(Date(timeIntervalSince1970: Double(time) / 1000), format: .dateTime.hour().minute())
+        Text(verbatim: ClockTime.text(time))
             .font(.system(.footnote, design: .rounded))
             .monospacedDigit()
             .foregroundStyle(palette.muted)

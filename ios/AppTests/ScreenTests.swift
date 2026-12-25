@@ -8,6 +8,16 @@ final class ScreenTests: XCTestCase {
     private let sam = Fixtures.sam
     private let kai = Fixtures.kai
 
+    // MARK: Times
+
+    func testTimesAreAlwaysOnA24HourClock() {
+        let zone = TimeZone(secondsFromGMT: 8 * 3600)!
+        // 16:00, 01:04, 13:22 and 15:59 UTC.
+        let times = [(16, 0), (1, 4), (13, 22), (15, 59)].map { Int64(($0 * 60 + $1) * 60_000) }
+        XCTAssertEqual(
+            times.map { ClockTime.text($0, timeZone: zone) }, ["00:00", "09:04", "21:22", "23:59"])
+    }
+
     // MARK: What counts as on screen
 
     func testOnlyTheFeedAndAnOpenChatAreRead() {
