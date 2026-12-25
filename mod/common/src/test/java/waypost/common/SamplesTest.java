@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
@@ -74,6 +75,31 @@ class SamplesTest {
                             .getBytes(StandardCharsets.UTF_8));
             assertEquals(Optional.of(entry.getValue().getAsString()), Skins.hash(value));
         });
+    }
+
+    @Test
+    void playersInTheMapSampleAreOnItsMaps() throws IOException {
+        JsonObject response = sample("map-response.json");
+        List<String> maps = new java.util.ArrayList<>();
+        response.getAsJsonArray("maps")
+                .forEach(map -> maps.add(map.getAsJsonObject().get("id").getAsString()));
+        assertFalse(response.getAsJsonArray("players").isEmpty());
+        response.getAsJsonArray("players").forEach(element -> {
+            JsonObject player = element.getAsJsonObject();
+            UUID.fromString(player.get("uuid").getAsString());
+            assertTrue(maps.contains(player.get("map").getAsString()));
+        });
+    }
+
+    @Test
+    void theMapSessionSampleLooksLikeACookie() throws IOException {
+        JsonObject response = sample("map-session-response.json");
+        assertTrue(response.get("cookie").getAsString().matches("[A-Za-z0-9_-]{43}"));
+        assertEquals(3600, response.get("maxAge").getAsInt());
+    }
+
+    private static JsonObject sample(String name) throws IOException {
+        return JsonParser.parseString(Files.readString(SAMPLES.resolve(name))).getAsJsonObject();
     }
 
     @Test

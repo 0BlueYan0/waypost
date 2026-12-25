@@ -11,6 +11,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.io.StringReader;
 import java.net.InetSocketAddress;
@@ -35,6 +36,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import waypost.common.BlueMap;
 import waypost.common.Event;
 import waypost.common.EventType;
 import waypost.common.GameBridge;
@@ -53,7 +55,8 @@ import waypost.common.store.Skins;
  *
  * <p>Ordinary requests share a few threads. That server has no time limits of its own that would not
  * change them for the whole game server, so a thread stuck on a slow client is interrupted here,
- * which closes its connection. Every event stream has a thread of its own, see {@link StreamHub}.
+ * which closes its connection. Every event stream has a thread of its own, see {@link StreamHub},
+ * and everything about the web map has its own few, see {@link MapRelay}.
  */
 public final class WaypostServer {
     private static final Logger LOG = LoggerFactory.getLogger("Waypost");
@@ -70,6 +73,12 @@ public final class WaypostServer {
     private static final int DEFAULT_LIMIT = 50;
     private static final int MAX_LIMIT = 200;
     private static final String PAIRING = "pairing";
+    private static final String MAP_COOKIE = "waypost_map";
+    /**
+     * Map files are large, so a phone only has to keep taking them within the time of a request. This
+     * many times that is the most a request of the map can take.
+     */
+    private static final int MAP_TIME = 30;
 
     /**
      * Intervals and limits, which tests shorten.
@@ -91,6 +100,16 @@ public final class WaypostServer {
         public String toString() {
             return "PairView[playerName=" + playerName + "]";
         }
+    }
+
+    /** Called before each part of a map file is sent. */
+    interface Progress {
+        void check() throws IOException;
+    }
+
+    /** What answers a request. */
+    private interface Answer {
+        void run() throws IOException, Refusal;
     }
 
     /** An answer that is an error of the protocol. */
@@ -136,6 +155,9 @@ public final class WaypostServer {
     private final ThreadPoolExecutor requests;
     private final ThreadLocal<Deadline> deadlines = new ThreadLocal<>();
     private final StreamHub streams;
+    private final BlueMap blueMap;
+    private final MapRelay maps;
+    private final MapSessions mapSessions;
     private volatile boolean closing;
 
     /** Binds the address. No request is answered before {@link #start}. */
@@ -161,6 +183,9 @@ public final class WaypostServer {
                 new ArrayBlockingQueue<>(WAITING_REQUESTS), threads("waypost-http"));
         requests.allowCoreThreadTimeOut(true);
         this.streams = new StreamHub(events, tuning.ping(), tuning.streamQueue());
+        this.blueMap = new BlueMap(config.bluemapUrl(), tuning.clock());
+        this.maps = new MapRelay(blueMap, threads("waypost-map"));
+        this.mapSessions = new MapSessions(tuning.clock());
         http.createContext("/", this::handle);
         // A full queue makes this throw, and the server then closes that connection.
         http.setExecutor(task -> requests.execute(() -> runWithDeadline(task)));
@@ -234,6 +259,7 @@ public final class WaypostServer {
         closing = true;
         streams.shutdown(tuning.streamDrain());
         http.stop(0);
+        maps.close();
         requests.shutdown();
         try {
             if (!requests.awaitTermination(1, TimeUnit.SECONDS)) {
@@ -254,12 +280,16 @@ public final class WaypostServer {
         /** Set once the whole request body has arrived, so closing has nothing to wait for. */
         private boolean bodyRead;
 
-        synchronized void arm() {
+        void arm() {
+            arm(tuning.requestTimeout());
+        }
+
+        synchronized void arm(Duration limit) {
             disarm();
             int armed = ++generation;
             try {
                 alarm = timer.schedule(
-                        () -> fire(armed), tuning.requestTimeout().toNanos(), TimeUnit.NANOSECONDS);
+                        () -> fire(armed), limit.toNanos(), TimeUnit.NANOSECONDS);
             } catch (RejectedExecutionException e) {
                 // The server has stopped and closed the connection, nothing can block any more.
             }
@@ -296,21 +326,27 @@ public final class WaypostServer {
     }
 
     private void handle(HttpExchange exchange) {
-        String route = "a request";
-        try {
-            if (closing) {
-                exchange.close();
+        if (closing) {
+            exchange.close();
+            return;
+        }
+        // For the log, which must not quote a path that is not known.
+        String[] route = {"a request"};
+        answer(exchange, route, () -> {
+            String path = stripPrefix(exchange.getRequestURI().getRawPath());
+            if (path.startsWith("/map/")) {
+                route[0] = "the map";
+                mapFile(exchange, path.substring("/map/".length()));
                 return;
             }
-            String path = stripPrefix(exchange.getRequestURI().getRawPath());
             String link = path.startsWith("/pair/") ? path.substring("/pair/".length()) : "";
             if (!link.isEmpty() && link.indexOf('/') < 0) {
-                route = "the pairing page";
+                route[0] = "the pairing page";
                 require(exchange, "GET");
                 page(exchange, link);
                 return;
             }
-            route = path;
+            route[0] = path;
             switch (path) {
                 case "/api/v1/pair" -> {
                     require(exchange, "POST");
@@ -340,24 +376,38 @@ public final class WaypostServer {
                     require(exchange, "GET");
                     skins(exchange);
                 }
+                case "/api/v1/map" -> {
+                    require(exchange, "GET");
+                    map(exchange);
+                }
+                case "/api/v1/map/session" -> {
+                    require(exchange, "POST");
+                    mapSession(exchange);
+                }
                 case "/api/v1/device" -> {
                     require(exchange, "DELETE");
                     deleteDevice(exchange);
                 }
                 default -> {
                     // Not the path as given: a mistyped pairing page would put its link in the log.
-                    route = "an unknown path";
+                    route[0] = "an unknown path";
                     throw new Refusal(404, "not_found");
                 }
             }
+        });
+    }
+
+    private void answer(HttpExchange exchange, String[] route, Answer answer) {
+        try {
+            answer.run();
         } catch (Refusal refusal) {
             fail(exchange, refusal.status, refusal.code, refusal.retryAfter);
         } catch (IOException e) {
             // The client went away or was too slow.
-            LOG.debug("Lost the connection during {}", route);
+            LOG.debug("Lost the connection during {}", route[0]);
             exchange.close();
         } catch (Throwable e) {
-            LOG.error("Cannot answer {}", route, withoutMessages(e, 0));
+            LOG.error("Cannot answer {}", route[0], withoutMessages(e, 0));
             fail(exchange, 500, "internal", 0);
         }
     }
@@ -395,7 +445,8 @@ public final class WaypostServer {
             return "";
         }
         if (!prefix.isEmpty()
-                && (path.startsWith(prefix + "/api/v1/") || path.startsWith(prefix + "/pair/"))) {
+                && (path.startsWith(prefix + "/api/v1/") || path.startsWith(prefix + "/pair/")
+                        || path.startsWith(prefix + "/map/"))) {
             return path.substring(prefix.length());
         }
         return path;
@@ -590,6 +641,105 @@ public final class WaypostServer {
         deadlines.get().disarm();
         devices.revoke(device.player(), device.id());
         sendEmpty(exchange, 204);
+    }
+
+    /** Hands a request to the threads of the map, which answer and close it. */
+    private void onMapThread(HttpExchange exchange, String route, Answer answer)
+            throws IOException, Refusal {
+        deadlines.get().disarm();
+        boolean taken = maps.submit(() -> {
+            Deadline deadline = new Deadline();
+            deadlines.set(deadline);
+            try {
+                if (closing) {
+                    exchange.close();
+                    return;
+                }
+                deadline.arm(tuning.requestTimeout().multipliedBy(MAP_TIME));
+                answer(exchange, new String[] {route}, answer);
+            } finally {
+                deadline.disarm();
+                deadlines.remove();
+            }
+        });
+        if (!taken) {
+            // Not part of the protocol: the web page only needs to know that it did not get it.
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+            sendEmpty(exchange, 503);
+        }
+    }
+
+    private void map(HttpExchange exchange) throws IOException, Refusal {
+        authenticate(exchange);
+        onMapThread(exchange, "/api/v1/map", () -> {
+            String listing = blueMap.listing()
+                    .orElseThrow(() -> new Refusal(404, "no_map"));
+            sendJson(exchange, 200, listing);
+        });
+    }
+
+    private void mapSession(HttpExchange exchange) throws IOException, Refusal {
+        DeviceStore.Device device = authenticate(exchange);
+        deadlines.get().disarm();
+        if (!blueMap.isEnabled()) {
+            throw new Refusal(404, "no_map");
+        }
+        JsonObject response = new JsonObject();
+        response.addProperty("cookie", mapSessions.create(device));
+        response.addProperty("maxAge", MapSessions.AGE.toSeconds());
+        sendJson(exchange, 200, response.toString());
+    }
+
+    /** Everything is checked here, so that only requests of paired phones reach the map threads. */
+    private void mapFile(HttpExchange exchange, String path) throws IOException, Refusal {
+        if (!exchange.getRequestMethod().equals("HEAD")) {
+            require(exchange, "GET");
+        }
+        authenticateCookie(exchange);
+        String query = exchange.getRequestURI().getRawQuery();
+        if (!blueMap.isEnabled() || !MapRelay.isSafe(path, query)) {
+            throw new Refusal(404, "not_found");
+        }
+        // Nothing needs one, and a thread must not wait for one that never comes.
+        if (announcesBody(exchange)) {
+            throw new Refusal(400, "bad_request");
+        }
+        onMapThread(exchange, "the map",
+                () -> {
+                    Duration limit = tuning.requestTimeout();
+                    long end = System.nanoTime() + limit.multipliedBy(MAP_TIME).toNanos();
+                    maps.relay(exchange, path, query, limit, () -> {
+                        // Rearming would clear an interrupt of an alarm that has just fired.
+                        long left = end - System.nanoTime();
+                        if (left <= 0 || Thread.currentThread().isInterrupted()) {
+                            throw new InterruptedIOException("The time for a map file is up");
+                        }
+                        Duration rest = Duration.ofNanos(left);
+                        deadlines.get().arm(rest.compareTo(limit) < 0 ? rest : limit);
+                    });
+                });
+    }
+
+    /** As {@link #authenticate}, and also refuses a device that was revoked since. */
+    private void authenticateCookie(HttpExchange exchange) throws Refusal {
+        for (String header : exchange.getRequestHeaders().getOrDefault("Cookie", List.of())) {
+            for (String cookie : header.split(";")) {
+                String[] pair = cookie.trim().split("=", 2);
+                if (pair.length != 2 || !pair[0].equals(MAP_COOKIE)) {
+                    continue;
+                }
+                Optional<DeviceStore.Device> device = mapSessions.device(pair[1])
+                        .filter(d -> devices.list(d.player()).stream()
+                                .anyMatch(other -> other.id().equals(d.id())));
+                if (device.isPresent()) {
+                    if (!game.isAllowed(device.get().player())) {
+                        throw new Refusal(403, "not_allowed");
+                    }
+                    return;
+                }
+            }
+        }
+        throw new Refusal(401, "unauthorized");
     }
 
     private static String token(HttpExchange exchange) {

@@ -846,14 +846,14 @@ class WaypostServerTest {
     void startFailsCleanlyWhenThePortIsTaken() throws Exception {
         try (ServerSocket taken =
                 new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
-            assertStartFails(new WaypostConfig("", "127.0.0.1", taken.getLocalPort(), 30));
+            assertStartFails(new WaypostConfig("", "127.0.0.1", taken.getLocalPort(), 30, ""));
         }
         startsAfterAll();
     }
 
     @Test
     void startFailsCleanlyWhenBindCannotBeResolved() throws Exception {
-        assertStartFails(new WaypostConfig("", "no-such-host.invalid", 0, 30));
+        assertStartFails(new WaypostConfig("", "no-such-host.invalid", 0, 30, ""));
         startsAfterAll();
     }
 

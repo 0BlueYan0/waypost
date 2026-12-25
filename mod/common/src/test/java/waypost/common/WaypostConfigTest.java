@@ -13,7 +13,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class WaypostConfigTest {
-    private static final WaypostConfig DEFAULTS = new WaypostConfig("", "127.0.0.1", 8765, 30);
+    private static final WaypostConfig DEFAULTS = new WaypostConfig("", "127.0.0.1", 8765, 30, "http://127.0.0.1:8100");
 
     @TempDir
     Path dir;
@@ -34,11 +34,12 @@ class WaypostConfigTest {
 
     @Test
     void readsEveryValue() throws IOException {
-        assertEquals(new WaypostConfig("https://map.example", "0.0.0.0", 9000, 7), load("""
+        assertEquals(new WaypostConfig("https://map.example", "0.0.0.0", 9000, 7, "https://10.0.0.2/map"), load("""
                 public-url = https://map.example/
                 bind = 0.0.0.0
                 port = 9000
                 retention-days = 7
+                bluemap-url = https://10.0.0.2/map/
                 """));
     }
 
@@ -58,6 +59,22 @@ class WaypostConfigTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"bluemap-url=", "bluemap-url =   "})
+    void anEmptyBlueMapAddressTurnsTheMapOff(String line) throws IOException {
+        assertEquals("", load(line).bluemapUrl());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "127.0.0.1:8100", "ftp://127.0.0.1", "file:///etc", "http://", "not a url",
+        "http://user@127.0.0.1", "http://127.0.0.1?x=1", "http://127.0.0.1#x",
+        "http://127.0.0.1:99999",
+    })
+    void anUnusableBlueMapAddressTurnsTheMapOff(String url) throws IOException {
+        assertEquals("", load("bluemap-url=" + url).bluemapUrl());
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"0", "-1", "x", "", "365 days", "99999999999"})
     void unusableRetentionKeepsEverything(String value) throws IOException {
         assertEquals(0, load("retention-days=" + value).retentionDays());
@@ -66,7 +83,7 @@ class WaypostConfigTest {
     @ParameterizedTest
     @ValueSource(strings = {"public-url=\\uZZZZ", "retention-days=365\nbind=\\u12"})
     void unreadableContentKeepsEverything(String content) throws IOException {
-        assertEquals(new WaypostConfig("", "127.0.0.1", 8765, 0), load(content));
+        assertEquals(new WaypostConfig("", "127.0.0.1", 8765, 0, "http://127.0.0.1:8100"), load(content));
     }
 
     @Test
@@ -79,7 +96,7 @@ class WaypostConfigTest {
     @Test
     void unreadableFileKeepsEverything() throws IOException {
         Path directory = Files.createDirectory(dir.resolve("waypost.properties"));
-        assertEquals(new WaypostConfig("", "127.0.0.1", 8765, 0), WaypostConfig.load(directory));
+        assertEquals(new WaypostConfig("", "127.0.0.1", 8765, 0, "http://127.0.0.1:8100"), WaypostConfig.load(directory));
     }
 
     @Test
@@ -94,13 +111,13 @@ class WaypostConfigTest {
         "https://a.example:99999",
     })
     void pairingNeedsAnHttpsAddress(String url) {
-        Optional<String> problem = new WaypostConfig(url, "127.0.0.1", 8765, 30).pairingProblem();
+        Optional<String> problem = new WaypostConfig(url, "127.0.0.1", 8765, 30, "").pairingProblem();
         assertTrue(problem.orElseThrow().contains("public-url"));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"https://a.example", "https://a.example:8443", "HTTPS://a.example"})
     void pairingWorksWithAnHttpsAddress(String url) {
-        assertEquals(Optional.empty(), new WaypostConfig(url, "127.0.0.1", 8765, 30).pairingProblem());
+        assertEquals(Optional.empty(), new WaypostConfig(url, "127.0.0.1", 8765, 30, "").pairingProblem());
     }
 }

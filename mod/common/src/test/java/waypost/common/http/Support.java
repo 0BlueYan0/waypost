@@ -151,7 +151,7 @@ final class Support {
     }
 
     static WaypostConfig config(String publicUrl) {
-        return new WaypostConfig(publicUrl, "127.0.0.1", 0, 30);
+        return new WaypostConfig(publicUrl, "127.0.0.1", 0, 30, "");
     }
 
     static WaypostServer.Tuning tuning(Clock clock) {
@@ -173,8 +173,14 @@ final class Support {
         }
 
         Fixture(Path dir, String publicUrl, WaypostServer.Tuning tuning) throws IOException {
+            this(dir, publicUrl, "", tuning);
+        }
+
+        Fixture(Path dir, String publicUrl, String bluemapUrl, WaypostServer.Tuning tuning)
+                throws IOException {
             this.dir = dir;
-            core = WaypostCore.start(dir, config(publicUrl), game,
+            core = WaypostCore.start(dir,
+                    new WaypostConfig(publicUrl, "127.0.0.1", 0, 30, bluemapUrl), game,
                     tuning != null ? tuning : tuning(clock));
             port = core.port();
         }

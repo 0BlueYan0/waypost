@@ -14,10 +14,13 @@ import org.slf4j.LoggerFactory;
 /**
  * @param publicUrl     the address phones use, without a trailing slash; empty until the owner sets it
  * @param retentionDays how long events are kept; 0 keeps them forever
+ * @param bluemapUrl    where BlueMap serves its web map, without a trailing slash; empty turns the
+ *                      map off
  */
-public record WaypostConfig(String publicUrl, String bind, int port, int retentionDays) {
+public record WaypostConfig(
+        String publicUrl, String bind, int port, int retentionDays, String bluemapUrl) {
     private static final Logger LOG = LoggerFactory.getLogger("Waypost");
-    private static final WaypostConfig DEFAULTS = new WaypostConfig("", "127.0.0.1", 8765, 30);
+    private static final WaypostConfig DEFAULTS = new WaypostConfig("", "127.0.0.1", 8765, 30, "http://127.0.0.1:8100");
 
     private static final String TEMPLATE = """
             # The https:// address phones use to reach this server, for example https://waypost.example.com
@@ -30,6 +33,10 @@ public record WaypostConfig(String publicUrl, String bind, int port, int retenti
 
             # Events and private messages older than this many days are deleted. 0 keeps everything.
             retention-days=30
+
+            # The web map of BlueMap on this server, which Waypost shows in the apps. BlueMap has no
+            # login of its own, so it should only listen on 127.0.0.1. Leave empty to turn the map off.
+            bluemap-url=http://127.0.0.1:8100
             """;
 
     /**
@@ -56,7 +63,8 @@ public record WaypostConfig(String publicUrl, String bind, int port, int retenti
             }
         } catch (IOException | IllegalArgumentException e) {
             LOG.error("Cannot read {}, using the default settings and keeping all events", file, e);
-            return new WaypostConfig(DEFAULTS.publicUrl, DEFAULTS.bind, DEFAULTS.port, 0);
+            return new WaypostConfig(
+                    DEFAULTS.publicUrl, DEFAULTS.bind, DEFAULTS.port, 0, DEFAULTS.bluemapUrl);
         }
         String bind = values.getProperty("bind", DEFAULTS.bind).trim();
         if (bind.isEmpty()) {
@@ -67,7 +75,32 @@ public record WaypostConfig(String publicUrl, String bind, int port, int retenti
                 values.getProperty("public-url", "").trim().replaceAll("/+$", ""),
                 bind,
                 number(values, "port", 1, 65535, DEFAULTS.port, DEFAULTS.port),
-                number(values, "retention-days", 0, 36500, DEFAULTS.retentionDays, 0));
+                number(values, "retention-days", 0, 36500, DEFAULTS.retentionDays, 0),
+                blueMapAddress(values.getProperty("bluemap-url", DEFAULTS.bluemapUrl).trim()));
+    }
+
+    /** The address without trailing slashes, or empty if it cannot be used. */
+    private static String blueMapAddress(String url) {
+        if (url.isEmpty()) {
+            return "";
+        }
+        try {
+            URI uri = new URI(url);
+            if (("http".equalsIgnoreCase(uri.getScheme())
+                            || "https".equalsIgnoreCase(uri.getScheme()))
+                    && uri.getHost() != null
+                    && uri.getPort() <= 65535
+                    && uri.getRawUserInfo() == null
+                    && uri.getRawQuery() == null
+                    && uri.getRawFragment() == null) {
+                return url.replaceAll("/+$", "");
+            }
+        } catch (URISyntaxException e) {
+            // Reported below.
+        }
+        // Without the value, which could hold a password.
+        LOG.warn("bluemap-url must be an http:// or https:// address, the map is off");
+        return "";
     }
 
     /** Says what the owner has to change before phones can pair, or nothing if they can. */
