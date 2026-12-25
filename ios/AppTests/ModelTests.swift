@@ -678,9 +678,212 @@ final class TimelineModelTests: XCTestCase {
         XCTAssertEqual(failedTexts(model), [.chat("earlier")])
     }
 
+    /// The page is newest first, and the newer echo would otherwise take the older bubble.
+    func testScrollingUpToTwoSkippedEchoesOfOneTextRemovesBothBubbles() async {
+        server.reply("POST", "chat", 500)
+        let model = await connected()
+        model.draft = "same"
+        await model.send()
+        await arrive([Fixtures.event(7)], at: model)
+        model.draft = "same"
+        await model.send()
+        latest(3000)
+        await reconnect(model)
+        let older = [echo(8, "same"), echo(6, "same")].map(Fixtures.json).joined(separator: ",")
+        server.reply("GET", "events", 200, #"{"events":[\#(older)]}"#)
+        await model.loadOlder()
+        XCTAssertEqual(failedTexts(model), [])
+    }
+
     func testAnOlderPageAskedBeforeSkippingAheadIsDropped() async {
         let model = await olderPageAcrossAReconnect([3], then: 3000)
         XCTAssertEqual(model.events.map(\.seq), [3000])
+    }
+
+    // MARK: Back online
+
+    private final class Count { var value = 0 }
+
+    private func counted(_ model: TimelineModel) -> Count {
+        let count = Count()
+        model.onReconnect = { count.value += 1 }
+        return count
+    }
+
+    func testTheFirstConnectionAndAReconnectThatNeverWentOfflineAreNoComeback() async {
+        let model = model()
+        let comebacks = counted(model)
+        model.start()
+        await waitFor("stream") { model.link == .online && !server.requests("GET", "stream").isEmpty }
+        await reconnect(model)
+        XCTAssertEqual(comebacks.value, 0)
+        model.stop()
+    }
+
+    func testReachingTheServerAfterLosingItIsAComeback() async {
+        let model = await connected()
+        let comebacks = counted(model)
+        server.goOffline()
+        server.dropStreams()
+        await waitFor("offline") { model.link == .offline }
+        server.goOnline()
+        await waitFor("online") { model.link == .online }
+        XCTAssertEqual(comebacks.value, 1)
+        model.stop()
+    }
+
+    func testAnAppOpenedOfflineCountsTheServerAsBackEvenAfterLeaving() async {
+        server.goOffline()
+        let model = model()
+        let comebacks = counted(model)
+        model.start()
+        await waitFor("offline") { model.link == .offline }
+        model.stop()
+        server.goOnline()
+        model.start()
+        await waitFor("online") { model.link == .online }
+        XCTAssertEqual(comebacks.value, 1)
+        model.stop()
+    }
+
+    // MARK: Skins
+
+    private static let alexCode = String(repeating: "a", count: 64)
+    private static let samCode = String(repeating: "b", count: 56)
+
+    private func skinList(_ codes: [Player: String], tag: String = "v1") {
+        let entries = codes.map { #""\#($0.key.uuid)":"\#($0.value)""# }.joined(separator: ",")
+        server.reply("GET", "skins", 200, #"{"skins":{\#(entries)}}"#, etag: tag)
+    }
+
+    private var skinRequests: [URLRequest] { server.requests("GET", "skins") }
+
+    private func connectedWithSkins() async -> (TimelineModel, Pauses) {
+        skinList([Fixtures.alex: Self.alexCode])
+        let pauses = Pauses()
+        let model = model()
+        model.pause = pauses.pause
+        model.start()
+        await waitFor("skins") { model.skins == [Fixtures.alex.uuid: Self.alexCode] }
+        return (model, pauses)
+    }
+
+    private func arrivals(_ seq: Int64, _ type: String = "join") {
+        server.push("data: " + Fixtures.json(Fixtures.event(seq, type)))
+    }
+
+    func testTheSkinsAreAskedForOnConnectAndKeptWithTheCache() async throws {
+        let (first, _) = await connectedWithSkins()
+        XCTAssertNil(skinRequests.first?.value(forHTTPHeaderField: "If-None-Match"))
+        first.stop()
+        server.reply("GET", "skins", 304)
+        let second = model()
+        // Known before the server is asked, so that faces show without it.
+        XCTAssertEqual(second.skins, [Fixtures.alex.uuid: Self.alexCode])
+        second.start()
+        await waitFor("asked again") { skinRequests.count == 2 }
+        XCTAssertEqual(skinRequests.last?.value(forHTTPHeaderField: "If-None-Match"), "v1")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(second.skins, [Fixtures.alex.uuid: Self.alexCode])
+    }
+
+    func testEveryConnectionAsksForTheSkinsAtOnce() async {
+        let (model, pauses) = await connectedWithSkins()
+        skinList([Fixtures.alex: Self.samCode], tag: "v2")
+        await reconnect(model)
+        await waitFor("new list") { model.skins == [Fixtures.alex.uuid: Self.samCode] }
+        XCTAssertEqual(pauses.durations, [])
+    }
+
+    func testPlayersComingInWithin30SecondsAreAskedAboutOnceAfterTheWait() async {
+        let (model, pauses) = await connectedWithSkins()
+        clock.advance(10)
+        skinList([Fixtures.alex: Self.alexCode, Fixtures.sam: Self.samCode], tag: "v2")
+        arrivals(6)
+        arrivals(7)
+        await waitFor("events") { model.events.last?.seq == 7 }
+        XCTAssertEqual(skinRequests.count, 1)
+        XCTAssertEqual(pauses.durations, [.seconds(20)])
+        clock.advance(20)
+        pauses.end()
+        await waitFor("asked") { model.skins[Fixtures.sam.uuid] == Self.samCode }
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(skinRequests.count, 2)
+    }
+
+    func testAPlayerComingInLaterIsAskedAboutAtOnce() async {
+        let (_, pauses) = await connectedWithSkins()
+        clock.advance(31)
+        arrivals(6)
+        await waitFor("asked") { skinRequests.count == 2 }
+        XCTAssertEqual(pauses.durations, [])
+    }
+
+    func testAPlayerComingInWhileTheQuestionIsOnItsWayIsAskedAboutAfterIt() async {
+        let (model, pauses) = await connectedWithSkins()
+        clock.advance(31)
+        server.hold(matching: "/skins")
+        arrivals(6)
+        await waitFor("asking") { skinRequests.count == 2 }
+        arrivals(7)
+        await waitFor("events") { model.events.last?.seq == 7 }
+        pauses.end()
+        server.release()
+        await waitFor("asked once more") { skinRequests.count == 3 }
+        XCTAssertEqual(pauses.durations, [.seconds(30)])
+    }
+
+    func testLeavingAsksNothingAboutSkins() async {
+        let (model, _) = await connectedWithSkins()
+        clock.advance(31)
+        arrivals(6, "leave")
+        await waitFor("events") { model.events.last?.seq == 6 }
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(skinRequests.count, 1)
+    }
+
+    /// An older mod has no such path.
+    func testAServerWithoutSkinsShowsNoErrorAndNoFaces() async {
+        let (first, _) = await connectedWithSkins()
+        first.stop()
+        server.reply("GET", "skins", 404, #"{"error":"not_found"}"#)
+        let model = await connected()
+        await waitFor("forgotten") { model.skins.isEmpty }
+        await waitFor("online") { model.online.map(\.name) == ["Sam"] }
+        XCTAssertEqual(model.link, .online)
+        XCTAssertEqual(model.events.map(\.seq), [4, 5])
+    }
+
+    func testAFailedQuestionAboutSkinsChangesNothingElse() async {
+        let (first, _) = await connectedWithSkins()
+        first.stop()
+        server.reply("GET", "skins", 500)
+        let model = await connected()
+        await waitFor("asked") { skinRequests.count == 2 }
+        await waitFor("online") { model.online.map(\.name) == ["Sam"] }
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(model.skins, [Fixtures.alex.uuid: Self.alexCode])
+        XCTAssertEqual(model.link, .online)
+    }
+
+    func testARefusedQuestionAboutSkinsAsksToPairAgain() async {
+        server.reply("GET", "skins", 401)
+        server.reply("GET", "status", 500)
+        let model = model()
+        model.start()
+        await waitFor("refused") { model.link == .needsPairing }
+    }
+
+    func testTheSkinsOutliveARestartOfTheServersNumbers() async throws {
+        let (model, _) = await connectedWithSkins()
+        server.reply("GET", "skins", 304)
+        latest(3000)
+        await reconnect(model)
+        XCTAssertEqual(try cached().skins, [Fixtures.alex.uuid: Self.alexCode])
+        latest(3)
+        await reconnect(model)
+        XCTAssertEqual(try cached().skins, [Fixtures.alex.uuid: Self.alexCode])
+        XCTAssertEqual(try cached().skinsTag, "v1")
     }
 
     // MARK: Unread
@@ -1645,6 +1848,73 @@ final class ServerStoreTests: XCTestCase {
         await store.remove(id)
         try await pair(store, token: "two")
         assertNoTraces(store)
+    }
+
+    // MARK: Skins
+
+    private let skinCode = String(repeating: "a", count: 64)
+
+    /// A store that is connected and holds one skin.
+    private func storeWithASkin() async throws -> ServerStore {
+        server.reply("GET", "events", 200, Fixtures.page([]))
+        server.reply("GET", "status", 200, Fixtures.status([]))
+        server.reply("GET", "skins", 200, #"{"skins":{"\#(Fixtures.sam.uuid)":"\#(skinCode)"}}"#, etag: "v1")
+        let store = store()
+        store.setActive(true)
+        try await pair(store, token: "one")
+        await waitFor("skins") { store.model?.skins == [Fixtures.sam.uuid: self.skinCode] }
+        return store
+    }
+
+    private var skinRequests: [URLRequest] { server.requests("GET", "skins") }
+
+    func testRemovingForgetsTheSkinsEvenWhileTheyAreAskedFor() async throws {
+        let store = try await storeWithASkin()
+        server.hold(matching: "/skins")
+        // Connecting again asks again, with the tag.
+        store.setActive(false)
+        store.setActive(true)
+        await waitFor("asking") { self.skinRequests.count == 2 }
+        XCTAssertEqual(skinRequests.last?.value(forHTTPHeaderField: "If-None-Match"), "v1")
+        await store.remove(id)
+        server.release()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cache.path))
+        server.hold(matching: "/skins")
+        try await pair(store, token: "two")
+        XCTAssertEqual(store.model?.skins, [:])
+        await waitFor("asking anew") { self.skinRequests.count == 3 }
+        XCTAssertNil(skinRequests.last?.value(forHTTPHeaderField: "If-None-Match"))
+        server.release()
+        store.setActive(false)
+    }
+
+    func testAnotherPlayerGetsNoSkinsOfTheOldOne() async throws {
+        let store = try await storeWithASkin()
+        server.hold(matching: "/skins")
+        try await pair(store, token: "two", player: Fixtures.kai)
+        XCTAssertEqual(store.model?.skins, [:])
+        await waitFor("asking anew") { self.skinRequests.count == 2 }
+        XCTAssertNil(skinRequests.last?.value(forHTTPHeaderField: "If-None-Match"))
+        server.release()
+        store.setActive(false)
+    }
+
+    func testTheStoreTellsWhenItsServerIsBack() async throws {
+        let store = try await storeWithASkin()
+        var comebacks = 0
+        store.onReconnect = { comebacks += 1 }
+        server.goOffline()
+        server.dropStreams()
+        await waitFor("offline") { store.model?.link == .offline }
+        server.goOnline()
+        await waitFor("online") { store.model?.link == .online }
+        XCTAssertEqual(comebacks, 1)
+        // Another pairing is a first connection.
+        try await pair(store, token: "two", player: Fixtures.kai)
+        await waitFor("online anew") { store.model?.link == .online }
+        XCTAssertEqual(comebacks, 1)
+        store.setActive(false)
     }
 
     // MARK: Cancelled pairing

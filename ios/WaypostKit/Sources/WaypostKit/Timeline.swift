@@ -14,6 +14,10 @@ public struct Timeline: Codable, Sendable {
     /// Who was in the game when the server last said, to show while it cannot be reached.
     public var lastOnline: [Player]?
 
+    /// The codes of the players' skins and the tag of that list, as the server last sent them.
+    public var skins: [UUID: String]?
+    public var skinsTag: String?
+
     public init() {}
 
     /// Takes events in any order, including ones already here.

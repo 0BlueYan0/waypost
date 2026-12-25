@@ -5,15 +5,26 @@ import WaypostKit
 struct WaypostApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @State private var store = Self.makeStore()
+    @State private var heads = Self.makeHeads()
 
     var body: some Scene {
         WindowGroup {
             RootView(store: store)
+                // Around everything, so that sheets get it too.
+                .environment(heads)
                 .preferredColorScheme(Self.sampleScheme)
                 .onChange(of: scenePhase, initial: true) { _, phase in
+                    // Set here, where both exist, and before anything connects.
+                    store.onReconnect = { [heads] in heads.reconnected() }
                     // `.inactive` is a pulled-down notification shade, not leaving the app.
-                    if phase == .active { store.setActive(true) }
-                    if phase == .background { store.setActive(false) }
+                    if phase == .active {
+                        store.setActive(true)
+                        heads.setActive(true)
+                    }
+                    if phase == .background {
+                        store.setActive(false)
+                        heads.setActive(false)
+                    }
                 }
                 .onOpenURL { url in
                     // Any web page can make this link, so it only fills the form.
@@ -41,6 +52,16 @@ struct WaypostApp: App {
             tokens: KeychainTokenStore(),
             makeTransport: { URLSessionTransport(onConnection: $0) })
     }
+
+    private static func makeHeads() -> Heads {
+        #if DEBUG
+        if let sample = SampleData.heads(arguments: ProcessInfo.processInfo.arguments) { return sample }
+        #endif
+        let download = HeadDownload()
+        return Heads(
+            folder: URL.cachesDirectory.appending(path: "heads"),
+            fetch: { try await download.head($0) })
+    }
 }
 
 private struct RootView: View {
@@ -49,6 +70,7 @@ private struct RootView: View {
     var body: some View {
         if let model = store.model {
             MainView(store: store, model: model)
+                .environment(\.skins, model.skins)
                 // A new model is another server or pairing: nothing on screen carries over.
                 .id(ObjectIdentifier(model))
                 .schemePalette()

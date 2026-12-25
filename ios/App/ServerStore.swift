@@ -23,6 +23,8 @@ struct AddressSwitch: Identifiable, Equatable {
 final class ServerStore {
     private(set) var servers: [SavedServer] = []
     private(set) var model: TimelineModel?
+    /// Called when the server on screen is reached again after it could not be.
+    @ObservationIgnored var onReconnect: (() -> Void)?
     private var active = false
     /// The pairing form asked for by a link or a button.
     var pairing: PairPrefill? {
@@ -257,6 +259,7 @@ final class ServerStore {
             server: server, token: tokens.token(for: server.id), cache: cache(server.id),
             makeTransport: makeTransport, outbox: outbox)
         model.onServerName = { [weak self] name in self?.rename(server.id, to: name) }
+        model.onReconnect = { [weak self] in self?.onReconnect?() }
         self.model = model
         if active { model.start() }
     }

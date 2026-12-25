@@ -149,7 +149,8 @@ struct BottomFollow: Equatable {
 #if canImport(SwiftUI)
 import SwiftUI
 
-/// The square-ish head of a player. It says nothing to VoiceOver: whatever shows it names the person.
+/// The square-ish head of a player: their face in the game, or a letter on their color while there is
+/// none. It says nothing to VoiceOver: whatever shows it names the person.
 struct AvatarView: View {
     let player: Player
     let me: Player
@@ -159,6 +160,18 @@ struct AvatarView: View {
     let ring: Paint?
 
     @Environment(\.palette) private var palette
+    @Environment(\.skins) private var skins
+    @Environment(Heads.self) private var heads: Heads?
+    /// What this view was last seen on screen with.
+    @State private var seen: Wanted?
+
+    /// What a load is for: another skin, the app coming back, or a picture grown old start a new
+    /// one.
+    private struct Wanted: Hashable {
+        let code: String
+        let round: Int
+        let old: Bool
+    }
 
     init(_ player: Player, me: Player, size: CGFloat, online: Bool = false, ring: Paint? = nil) {
         self.player = player
@@ -170,20 +183,59 @@ struct AvatarView: View {
 
     var body: some View {
         let name = player.uuid == me.uuid ? String(localized: "Me") : String(player.name.prefix(1))
-        RoundedRectangle(cornerRadius: size * Metrics.avatarCorner, style: .circular)
-            .fill(palette.avatar(for: player, me: me).fill.color)
-            .frame(width: size, height: size)
-            .overlay {
-                Text(verbatim: name)
-                    .font(.system(size: (size * 0.46).rounded(), weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
+        let shape = RoundedRectangle(cornerRadius: size * Metrics.avatarCorner, style: .circular)
+        let code = skins[player.uuid]
+        let head = code.flatMap { heads?.image(for: $0) }
+        let wanted = code.map {
+            Wanted(code: $0, round: heads?.round ?? 0, old: heads?.isStale($0) == true)
+        }
+        // A list draws all its rows, also those far off screen, and only the players in sight are
+        // to be asked about. With a face that is not old there is nothing to look out for.
+        let look = wanted.flatMap { head == nil || $0.old ? $0 : nil }
+        let load = look == nil || seen == look ? wanted : nil
+        Group {
+            if let head {
+                // Eight pixels across, so their edges have to stay sharp. No colored block under
+                // the face: two smooth corners on top of each other let it show around them.
+                Image(decorative: head.cgImage, scale: 1)
+                    .interpolation(.none)
+                    .resizable()
+                    .clipShape(shape)
+            } else {
+                shape
+                    .fill(palette.avatar(for: player, me: me).fill.color)
+                    .overlay {
+                        Text(verbatim: name)
+                            .font(.system(size: (size * 0.46).rounded(), weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.5)
+                    }
             }
-            .overlay(alignment: .bottomTrailing) {
-                if online { dot }
+        }
+        .animation(nil, value: head != nil)
+        .frame(width: size, height: size)
+        .overlay(alignment: .bottomTrailing) {
+            if online { dot }
+        }
+        .accessibilityHidden(true)
+        .background {
+            if let look {
+                Color.clear
+                    .onGeometryChange(for: Bool.self) { proxy in
+                        HeadPicture.inSight(
+                            proxy.frame(in: .scrollView), of: proxy.bounds(of: .scrollView)?.size)
+                    } action: { visible in
+                        seen = visible ? look : nil
+                    }
+                    // Looks again for another skin or round, though nothing has moved.
+                    .id(look)
             }
-            .accessibilityHidden(true)
+        }
+        // Scrolling away cancels the load, so that it is not sent if it is still waiting.
+        .task(id: load) {
+            if let load { await heads?.load(load.code) }
+        }
     }
 
     private var dot: some View {

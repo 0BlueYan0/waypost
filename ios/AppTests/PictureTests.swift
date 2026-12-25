@@ -1,4 +1,5 @@
 import SwiftUI
+import WaypostKit
 import XCTest
 
 @testable import Waypost
@@ -25,6 +26,52 @@ final class PictureTests: XCTestCase {
         // The smallest and the largest phone.
         try shoot(room(Self.chinese), "room-small", .light, size: CGSize(width: 375, height: 667))
         try shoot(room(Self.chinese), "room-large", .light, size: CGSize(width: 440, height: 956))
+    }
+
+    /// The colored block of the letter must not be drawn under a face: two smooth corners on top of
+    /// each other would let it show around them. The face is white and the block is not, so every
+    /// pixel has to be as much white as it is covered.
+    func testAFaceHasNothingOfTheColorUnderItAtItsCorners() async throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.preferredRange = .standard
+        let square = CGRect(x: 0, y: 0, width: 8, height: 8)
+        let white = UIGraphicsImageRenderer(size: square.size, format: format).pngData { context in
+            UIColor.white.setFill()
+            context.fill(square)
+        }
+        let heads = Heads(folder: temporaryFolder(), fetch: { _ in white })
+        heads.setActive(true)
+        await heads.load(HeadFixtures.code)
+        let alex = PreviewPlayers.alex
+        let renderer = ImageRenderer(
+            content: AvatarView(alex, me: PreviewPlayers.me, size: 40)
+                .environment(\.skins, [alex.uuid: HeadFixtures.code])
+                .environment(heads)
+                .schemePalette())
+        renderer.scale = 3
+        let image = try XCTUnwrap(renderer.cgImage)
+        let (width, height) = (image.width, image.height)
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        pixels.withUnsafeMutableBytes { bytes in
+            let context = CGContext(
+                data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: width * 4, space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            context?.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        var edge = 0
+        for at in stride(from: 0, to: pixels.count, by: 4) {
+            let (color, alpha) = (pixels[at..<at + 3], Int(pixels[at + 3]))
+            if alpha > 0 && alpha < 255 { edge += 1 }
+            XCTAssertGreaterThanOrEqual(
+                Int(color.min()!), alpha - 2, "pixel \(at / 4 % width), \(at / 4 / width)")
+        }
+        // Without these the picture could be empty, or square, and still pass.
+        XCTAssertGreaterThan(edge, 0)
+        let middle = (height / 2 * width + width / 2) * 4
+        XCTAssertEqual(Array(pixels[middle..<middle + 4]), [255, 255, 255, 255])
     }
 
     private typealias Labels = [RoomSpot: (icon: Icon, title: String)]
@@ -130,5 +177,200 @@ final class PictureTests: XCTestCase {
         picture.name = "shot-\(name)"
         picture.lifetime = .keepAlways
         add(picture)
+    }
+}
+
+/// Lists draw all their rows, so which heads are asked for has to be seen on a real screen.
+@MainActor
+final class HeadsInSightTests: XCTestCase {
+    private let players = (0..<100).map { Fixtures.player(UUID().uuidString, "Alex\($0)") }
+    private let codes = HeadFixtures.codes(101)
+    private let asked = Asked()
+    private let skins = Skins()
+    private var folder: URL!
+    private var window: UIWindow?
+
+    private final class Asked: @unchecked Sendable {
+        private let lock = NSLock()
+        private var log: [String] = []
+        var codes: [String] { lock.withLock { log } }
+        func add(_ code: String) { lock.withLock { log.append(code) } }
+    }
+
+    @MainActor @Observable
+    fileprivate final class Skins {
+        var codes: [UUID: String] = [:]
+    }
+
+    private struct Screen: View {
+        let players: [Player]
+        let skins: Skins
+        let scrolls: Bool
+        let anchor: UnitPoint
+
+        var body: some View {
+            Group {
+                if scrolls {
+                    ScrollView { rows }.defaultScrollAnchor(anchor, for: .initialOffset)
+                } else {
+                    rows
+                }
+            }
+            .environment(\.skins, skins.codes)
+        }
+
+        private var rows: some View {
+            VStack(spacing: 0) {
+                ForEach(players, id: \.uuid) {
+                    AvatarView($0, me: PreviewPlayers.me, size: 40)
+                }
+            }
+        }
+    }
+
+    override func setUp() async throws {
+        folder = temporaryFolder()
+        skins.codes = Dictionary(uniqueKeysWithValues: zip(players.map(\.uuid), codes))
+    }
+
+    override func tearDown() async throws {
+        window?.isHidden = true
+        window = nil
+    }
+
+    private func heads(clock: TestClock? = nil, failing: Set<String> = []) -> Heads {
+        let asked = asked
+        let heads = Heads(
+            folder: folder,
+            now: { clock?.now ?? Date() },
+            fetch: { code in
+                asked.add(code)
+                if failing.contains(code) { throw URLError(.badServerResponse) }
+                return HeadFixtures.real
+            })
+        heads.setActive(true)
+        return heads
+    }
+
+    private func show(
+        _ heads: Heads, _ players: [Player], scrolls: Bool = true, anchor: UnitPoint = .top
+    ) throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(
+            rootView: Screen(players: players, skins: skins, scrolls: scrolls, anchor: anchor)
+                .environment(heads))
+        window.isHidden = false
+        self.window = window
+    }
+
+    private func settle() async throws { try await Task.sleep(for: .milliseconds(500)) }
+
+    /// Gives a row in sight a skin nobody had and waits until it is asked for. All that the rows
+    /// wanted before then is on its way or done by now, however slow the machine is.
+    private func waitForSomethingLater(row: Int = 0) async {
+        let new = String(repeating: "e", count: 64)
+        skins.codes[players[row].uuid] = new
+        await waitFor("something later") { self.asked.codes.contains(new) }
+    }
+
+    private func scrollToBottom() throws {
+        func find(_ view: UIView) -> UIScrollView? {
+            view as? UIScrollView ?? view.subviews.lazy.compactMap(find).first
+        }
+        let scroll = try XCTUnwrap(window.flatMap(find))
+        let bottom = scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom
+        scroll.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
+    }
+
+    func testOnlyTheHeadsInSightAreAskedFor() async throws {
+        try show(heads(), players)
+        await waitFor("asked") { self.asked.codes.contains(self.codes[0]) }
+        try await settle()
+        // No phone shows 40 rows of 40 points.
+        XCTAssertLessThan(asked.codes.count, 40)
+        XCTAssertTrue(Set(asked.codes).isSubset(of: Set(codes.prefix(40))))
+        try scrollToBottom()
+        await waitFor("last asked") { self.asked.codes.contains(self.codes[99]) }
+        try await settle()
+        XCTAssertFalse(asked.codes.contains(codes[50]))
+    }
+
+    /// The feed opens at its end, and the rows at its start never were in sight.
+    func testAListThatOpensAtItsEndAsksNothingAboutItsStart() async throws {
+        try show(heads(), players, anchor: .bottom)
+        await waitFor("asked") { self.asked.codes.contains(self.codes[99]) }
+        try await settle()
+        XCTAssertTrue(Set(asked.codes).isSubset(of: Set(codes[60..<100])))
+    }
+
+    func testAHeadOutsideAScrollViewIsAskedFor() async throws {
+        try show(heads(), Array(players.prefix(3)), scrolls: false)
+        await waitFor("asked") { Set(self.asked.codes) == Set(self.codes.prefix(3)) }
+    }
+
+    func testAKeptHeadIsOnlyReadInSight() async throws {
+        let first = heads()
+        for code in codes.prefix(100) { await first.load(code) }
+        let second = heads()
+        try show(second, players)
+        await waitFor("read") { second.image(for: self.codes[0]) != nil }
+        await waitForSomethingLater()
+        XCTAssertNil(second.image(for: codes[99]))
+        try scrollToBottom()
+        await waitFor("last read") { second.image(for: self.codes[99]) != nil }
+        // The first hundred and the one for something later.
+        XCTAssertEqual(asked.codes.count, 101)
+    }
+
+    func testOnlyOldHeadsInSightAreAskedForAgain() async throws {
+        let clock = TestClock()
+        let heads = heads(clock: clock)
+        for code in codes.prefix(100) { await heads.load(code) }
+        clock.advance(31 * 86_400)
+        try show(heads, players)
+        func times(_ row: Int) -> Int { asked.codes.filter { $0 == self.codes[row] }.count }
+        await waitFor("first again") { times(0) == 2 }
+        await waitForSomethingLater(row: 1)
+        XCTAssertEqual(times(99), 1)
+        XCTAssertLessThan(asked.codes.count, 140)
+        // The old picture stays on screen.
+        XCTAssertNotNil(heads.image(for: codes[99]))
+        try scrollToBottom()
+        await waitFor("last again") { times(99) == 2 }
+        XCTAssertEqual(times(50), 1)
+    }
+
+    /// The row keeps looking without a face, so another skin has to make it look anew.
+    func testANewSkinIsAskedForAfterTheOldOneFailed() async throws {
+        try show(heads(failing: [codes[0]]), players)
+        await waitFor("asked") { self.asked.codes.contains(self.codes[0]) }
+        skins.codes[players[0].uuid] = codes[100]
+        await waitFor("new skin") { self.asked.codes.contains(self.codes[100]) }
+    }
+
+    func testComingBackAsksAboutWhatIsInSight() async throws {
+        let heads = heads()
+        heads.setActive(false)
+        try show(heads, players)
+        try await settle()
+        XCTAssertEqual(asked.codes, [])
+        heads.setActive(true)
+        await waitFor("asked") { self.asked.codes.contains(self.codes[0]) }
+        await waitForSomethingLater()
+        XCTAssertFalse(asked.codes.contains(codes[99]))
+    }
+
+    func testAnotherSkinIsAskedForOnceItsRowIsInSight() async throws {
+        try show(heads(), players)
+        await waitFor("asked") { self.asked.codes.contains(self.codes[0]) }
+        skins.codes[players[0].uuid] = codes[100]
+        await waitFor("new skin") { self.asked.codes.contains(self.codes[100]) }
+        let other = String(repeating: "d", count: 64)
+        skins.codes[players[99].uuid] = other
+        try await settle()
+        XCTAssertFalse(asked.codes.contains(other))
+        try scrollToBottom()
+        await waitFor("off screen") { self.asked.codes.contains(other) }
     }
 }

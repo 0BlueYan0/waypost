@@ -126,6 +126,8 @@ final class ScreenshotTests: XCTestCase {
 
         let home = launch(design)
         XCTAssertTrue(element(home, containing: "在線 3").waitForExistence(timeout: 20))
+        // The heads come in a moment after the people.
+        settle(home)
         shoot(home, "shot-home-\(suffix)")
         openTab(home, "messages")
         let sam = element(home, containing: "Sam")

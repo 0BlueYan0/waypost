@@ -36,7 +36,8 @@ final class URLSessionTransport: HTTPTransport {
         let http = response as? HTTPURLResponse
         return HTTPReply(
             body: data, status: http?.statusCode ?? 0,
-            retryAfter: HTTPReply.seconds(retryAfter: http?.value(forHTTPHeaderField: "Retry-After")))
+            retryAfter: HTTPReply.seconds(retryAfter: http?.value(forHTTPHeaderField: "Retry-After")),
+            etag: http?.value(forHTTPHeaderField: "ETag"))
     }
 
     func lines(_ request: URLRequest) async throws -> AsyncThrowingStream<String, any Error> {
@@ -81,8 +82,9 @@ final class URLSessionTransport: HTTPTransport {
     }
 }
 
-/// `URLSession` would repeat the `Authorization` header to wherever a redirect points.
-private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+/// `URLSession` would repeat the `Authorization` header to wherever a redirect points, and would
+/// let a picture of a head come from another site.
+final class NoRedirects: NSObject, URLSessionTaskDelegate {
     func urlSession(
         _ session: URLSession, task: URLSessionTask,
         willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,

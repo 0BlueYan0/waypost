@@ -8,7 +8,7 @@ struct SamplesTests {
     /// Fails on a sample nobody checks, so a new protocol message cannot slip past the app.
     @Test func everySampleFileIsUnderstood() async throws {
         let names = try Samples.names()
-        #expect(names.count >= 23)
+        #expect(names.count >= 24)
         for name in names {
             switch name {
             case "stream.txt":
@@ -36,6 +36,11 @@ struct SamplesTests {
                 let status = try await client.status()
                 #expect(status.server.name == "Example Server")
                 #expect(status.online.map(\.name) == ["Alex", "Sam"])
+            case "skins-response.json":
+                let client = APIClient(
+                    baseURL: base, token: "t", transport: FakeTransport(200, try Samples.data(name)))
+                let list = try await client.skins(etag: nil)
+                #expect(list?.skins.count == 2)
             case "events-response.json":
                 let client = APIClient(
                     baseURL: base, token: "t", transport: FakeTransport(200, try Samples.data(name)))

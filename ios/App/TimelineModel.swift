@@ -141,17 +141,34 @@ final class TimelineModel {
     private static let replayLimit: Int64 = 2000
     /// How many events are laid out. All of them at once would make every update slow.
     private static let window = 200
+    /// Between two questions about skins that players coming in set off.
+    private static let skinsPause: TimeInterval = 30
 
     let server: SavedServer
     private(set) var events: [ServerEvent] = []
     private(set) var online: [Player] = []
-    private(set) var link = LinkState.connecting
+    private(set) var link = LinkState.connecting {
+        didSet {
+            if link == .offline { lost = true }
+            guard link == .online && lost else { return }
+            lost = false
+            onReconnect?()
+        }
+    }
+    /// The server could not be reached, and has not been since. Kept while the app is away.
+    private var lost = false
     private(set) var readUpTo: Int64?
     /// The highest `seq` that can count as missed. What comes after was seen as it arrived.
     private(set) var newUpTo: Int64 = 0
     private(set) var reachedStart = false
     private(set) var loadingOlder = false
     var filter = EventFilter.all
+    /// The codes of the players' skins, for their heads. Cached with the timeline.
+    private(set) var skins: [UUID: String] = [:]
+    /// Waits between two questions about skins. Replaced by tests.
+    @ObservationIgnored var pause: @Sendable (Duration) async throws -> Void = {
+        try await Task.sleep(for: $0)
+    }
     /// Set by the views. What is shown here counts as read while the app is in front.
     var screen: Screen {
         get { shownScreen }
@@ -176,6 +193,8 @@ final class TimelineModel {
     }
     var sending: Bool { outbox.sending }
     @ObservationIgnored var onServerName: ((String) -> Void)?
+    /// Called when the server is reached again after it could not be.
+    @ObservationIgnored var onReconnect: (() -> Void)?
 
     private let token: String?
     private let cache: URL
@@ -190,6 +209,9 @@ final class TimelineModel {
     @ObservationIgnored var batchDelay = Duration.milliseconds(100)
     private var refreshing: Task<Void, Never>?
     private var statusStale = false
+    private var askingSkins: Task<Void, Never>?
+    private var skinsWanted = false
+    private var skinsAsked: Date?
     /// Changes with every connect and disconnect. Work started before then is ignored.
     private var generation = 0
     private var discarded = false
@@ -212,6 +234,7 @@ final class TimelineModel {
             ?? Timeline()
         events = timeline.events
         online = timeline.lastOnline ?? []
+        skins = timeline.skins ?? [:]
         showRecent()
         if token == nil { link = .needsPairing }
     }
@@ -246,6 +269,8 @@ final class TimelineModel {
         connection = nil
         refreshing?.cancel()
         refreshing = nil
+        askingSkins?.cancel()
+        askingSkins = nil
         flush()
         // What was waiting in the batch arrived while the screen was still up.
         markRead(screen)
@@ -331,6 +356,8 @@ final class TimelineModel {
         var fresh = Timeline()
         // Not numbered, and the next status replaces it.
         fresh.lastOnline = timeline.lastOnline
+        fresh.skins = timeline.skins
+        fresh.skinsTag = timeline.skinsTag
         fresh.lastReadSeq = newest
         outbox.restart(at: newest)
         readUpTo = newest
@@ -347,6 +374,8 @@ final class TimelineModel {
         fresh.lastOnline = timeline.lastOnline
         fresh.lastReadSeq = timeline.lastReadSeq
         fresh.readMessages = timeline.readMessages
+        fresh.skins = timeline.skins
+        fresh.skinsTag = timeline.skinsTag
         replace(with: fresh, page: page)
     }
 
@@ -375,6 +404,7 @@ final class TimelineModel {
         if up {
             link = .online
             refreshStatus()
+            askSkins(atOnce: true)
         } else if link != .notAllowed {
             link = .offline
         }
@@ -405,6 +435,52 @@ final class TimelineModel {
         }
     }
 
+    /// Every connection asks at once. After that, players coming in ask at most every 30 seconds,
+    /// and one who has to wait is not forgotten.
+    private func askSkins(atOnce: Bool = false) {
+        skinsWanted = true
+        if atOnce {
+            askingSkins?.cancel()
+            askingSkins = nil
+            skinsAsked = nil
+        }
+        guard askingSkins == nil else { return }
+        let generation = generation
+        let client = client()
+        askingSkins = Task { [weak self] in
+            while let self, self.skinsWanted, !Task.isCancelled {
+                if let asked = self.skinsAsked {
+                    let left = Self.skinsPause - self.outbox.now().timeIntervalSince(asked)
+                    // Not more than the whole pause, should the clock have been set back.
+                    if left > 0 {
+                        try? await self.pause(.seconds(min(left, Self.skinsPause)))
+                    }
+                    guard !Task.isCancelled else { return }
+                }
+                self.skinsWanted = false
+                self.skinsAsked = self.outbox.now()
+                do {
+                    let list = try await client.skins(etag: self.timeline.skinsTag)
+                    guard !Task.isCancelled, generation == self.generation else { return }
+                    if let list { self.keep(list.skins, tag: list.etag) }
+                } catch {
+                    guard !Task.isCancelled, generation == self.generation else { return }
+                    // An older mod has no skins. Any other failure leaves what is held.
+                    if error as? APIError == .server(status: 404) { self.keep([:], tag: nil) }
+                    _ = self.refused(error)
+                }
+            }
+            if let self, !Task.isCancelled { self.askingSkins = nil }
+        }
+    }
+
+    private func keep(_ new: [UUID: String], tag: String?) {
+        skins = new
+        timeline.skins = new
+        timeline.skinsTag = tag
+        save()
+    }
+
     // MARK: Events
 
     /// A replay can bring thousands of events, so they are taken in batches.
@@ -412,6 +488,8 @@ final class TimelineModel {
         guard generation == self.generation else { return }
         pending.append(event)
         if event.type == .join || event.type == .leave { refreshStatus() }
+        // Someone coming in may have no head yet, or wear another skin now.
+        if event.type == .join { askSkins() }
         guard flushing == nil else { return }
         let delay = batchDelay
         flushing = Task { [weak self] in

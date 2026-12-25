@@ -56,10 +56,25 @@ enum Fixtures {
     }
 }
 
+/// The waits of what is tested, which last until the test ends them.
+final class Pauses: @unchecked Sendable {
+    private let lock = NSLock()
+    private var asked: [Duration] = []
+    private var open = false
+
+    var durations: [Duration] { lock.withLock { asked } }
+    func end() { lock.withLock { open = true } }
+
+    func pause(_ duration: Duration) async throws {
+        lock.withLock { asked.append(duration) }
+        while !lock.withLock({ open }) { try await Task.sleep(for: .milliseconds(5)) }
+    }
+}
+
 /// A server that answers from a table and keeps its streams open until the test ends them.
 final class FakeServer: @unchecked Sendable {
     private let lock = NSLock()
-    private var replies: [String: (status: Int, body: String, retryAfter: Int?)] = [:]
+    private var replies: [String: (status: Int, body: String, retryAfter: Int?, etag: String?)] = [:]
     private var log: [URLRequest] = []
     private var streams: [AsyncThrowingStream<String, any Error>.Continuation] = []
     private var streamStatus = 200
@@ -76,9 +91,9 @@ final class FakeServer: @unchecked Sendable {
     /// A reply for one `host` wins over the one for every server.
     func reply(
         _ method: String, _ name: String, _ status: Int, _ body: String = "",
-        retryAfter: Int? = nil, host: String = ""
+        retryAfter: Int? = nil, etag: String? = nil, host: String = ""
     ) {
-        lock.withLock { replies["\(host) \(method) \(name)"] = (status, body, retryAfter) }
+        lock.withLock { replies["\(host) \(method) \(name)"] = (status, body, retryAfter, etag) }
     }
 
     func refuseStreams(with status: Int) { lock.withLock { streamStatus = status } }
@@ -131,7 +146,7 @@ final class FakeServer: @unchecked Sendable {
         let report: @Sendable (Bool) async -> Void
 
         func send(_ request: URLRequest) async throws -> HTTPReply {
-            let reply: (status: Int, body: String, retryAfter: Int?)? = try server.lock.withLock {
+            let reply: (status: Int, body: String, retryAfter: Int?, etag: String?)? = try server.lock.withLock {
                 server.log.append(request)
                 if server.down { throw URLError(.notConnectedToInternet) }
                 let name = request.url?.lastPathComponent ?? ""
@@ -141,7 +156,8 @@ final class FakeServer: @unchecked Sendable {
             while server.isHeld(request) { try await Task.sleep(for: .milliseconds(10)) }
             guard let reply else { throw URLError(.badServerResponse) }
             return HTTPReply(
-                body: Data(reply.body.utf8), status: reply.status, retryAfter: reply.retryAfter)
+                body: Data(reply.body.utf8), status: reply.status, retryAfter: reply.retryAfter,
+                etag: reply.etag)
         }
 
         func lines(_ request: URLRequest) async throws -> AsyncThrowingStream<String, any Error> {

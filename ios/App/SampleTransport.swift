@@ -11,7 +11,34 @@ import WaypostKit
 /// name), `-busy` (wait ten seconds), `-repair` and `-blocked`.
 ///
 /// `-switch` opens the pairing form with another address for the saved server.
+///
+/// No sample ever asks mc-heads.net. With `-design`, Alex and Sam have heads and Kai has none.
 enum SampleData {
+    /// Faces for the screenshots and the tests, 8 by 8. Alex's is a file as mc-heads.net sent it,
+    /// Sam's was drawn for this.
+    static let alexHead = Data(
+        base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAA3UlEQVQYlVWPMUsCcRiHn//pdWJQeohGS1NjfQi3PkBtkd/BJieHEBqagkZvaRIhGos2h4O2XAyk5AZFTEqh9/TC7m2ooXumHzzwg8dEvVvlj2pjnYua8B/zNhgoQD47SYiPsAhAemPZJeVuEekOtm1jWVOiaJN8bs73+Bmrcvp76ZiAk+M74riAYwL4mtEJihjxPU3nXM4vr3nql9ku7RIuFlydxaxm76Qyzlp9mNnjdRTTbBxyUHZ56Hxyc7+i99IG8T1VEX3sD1VFElt8T434ngJk948SFWG3BcAPgdFjvkVdxEEAAAAASUVORK5CYII="
+    )!
+    static let samHead = Data(
+        base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAhElEQVR42mOMser5z4AHMMEYrz48wq9g2RQjhgktInAJGJsxxqrn/5l3K7DqNhGKYGB4s2/B/1+/fv2/VmHzX0PD5L+Ghgmc/2bfgv8sDAwMDHp6Vig6YfwjbgwMjG/2LYD74tObNwwMDAwMfCIItzBF5ZyDc55tu8LwbNsVOD8q5xwDACqFNNNd7DryAAAAAElFTkSuQmCC"
+    )!
+
+    @MainActor
+    static func heads(arguments: [String]) -> Heads? {
+        guard arguments.contains("-sample") else { return nil }
+        let folder = URL.temporaryDirectory.appending(path: "sample-heads")
+        try? FileManager.default.removeItem(at: folder)
+        let drawn = arguments.contains("-design") ? DesignSample.heads : [:]
+        return Heads(
+            folder: folder,
+            fetch: { code in
+                guard let data = drawn[code] else { throw URLError(.notConnectedToInternet) }
+                return data
+            })
+    }
+
     @MainActor
     static func store(arguments: [String]) -> ServerStore? {
         guard arguments.contains("-sample") else { return nil }
@@ -37,6 +64,7 @@ enum SampleData {
                 cache.merge(server.design && !server.offline ? Array(server.events.prefix(4)) : server.events)
                 cache.lastReadSeq = server.design ? 4 : cache.lastSeq - 3
                 cache.lastOnline = server.offline ? server.status.online : nil
+                if server.design { cache.skins = DesignSample.skins }
                 let name = "timeline-\(paired.server.id.uuidString.lowercased()).json"
                 try? JSONEncoder().encode(cache).write(to: directory.appending(path: name))
             }
@@ -64,6 +92,13 @@ private struct SampleServer: Sendable {
     var design: Bool { arguments.contains("-design") }
     /// How this server turns the device away, if it does.
     var refusal: Int? { arguments.contains("-repair") ? 401 : arguments.contains("-blocked") ? 403 : nil }
+
+    func skins() throws -> Data {
+        guard design else { return Self.data("skins-response.json") }
+        let skins = Dictionary(
+            uniqueKeysWithValues: DesignSample.skins.map { ($0.key.uuidString, $0.value) })
+        return try JSONEncoder().encode(["skins": skins])
+    }
 
     init(_ arguments: Set<String>) {
         self.arguments = arguments
@@ -128,6 +163,15 @@ private enum DesignSample {
     static let me = #"{"uuid":"00000000-0000-0000-0000-000000000013","name":"Robin"}"#
     static let online = [alex, sam, kai].joined(separator: ",")
 
+    /// Codes of no real skin.
+    private static let alexCode = String(repeating: "a", count: 64)
+    private static let samCode = String(repeating: "b", count: 64)
+    static let skins = [
+        UUID(uuidString: "00000000-0000-0000-0000-000000000010")!: alexCode,
+        UUID(uuidString: "00000000-0000-0000-0000-000000000011")!: samCode,
+    ]
+    static let heads = [alexCode: SampleData.alexHead, samCode: SampleData.samHead]
+
     static let events = [
         event(1, 4, "join", alex),
         event(2, 10, "advancement", alex, #","text":"Acquire Hardware","key":"advancements.story.smelt_iron.title""#),
@@ -159,6 +203,7 @@ private struct SampleTransport: HTTPTransport {
         switch (request.httpMethod ?? "", request.url?.lastPathComponent ?? "") {
         case ("POST", "pair"): return HTTPReply(body: SampleServer.data("pair-response.json"), status: 200)
         case ("GET", "status"): return HTTPReply(body: try JSONEncoder().encode(server.status), status: 200)
+        case ("GET", "skins"): return HTTPReply(body: try server.skins(), status: 200)
         case ("POST", _) where server.arguments.contains("-fails"):
             return HTTPReply(body: Data(), status: 500)
         case ("POST", "msg") where server.arguments.contains("-unknown"):

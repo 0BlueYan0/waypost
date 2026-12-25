@@ -157,3 +157,58 @@ final class TransportTests: XCTestCase {
         await waitFor("close") { server.closedConnections == 1 }
     }
 }
+
+/// The download of a head, against real redirects and lengths.
+final class HeadDownloadTests: XCTestCase {
+    private func answer(_ head: String, body: String = "") -> String {
+        "HTTP/1.1 \(head)\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+    }
+
+    private func download(from server: LocalServer) async throws -> Data {
+        try await HeadDownload().data(for: URLRequest(url: server.url))
+    }
+
+    func testABodyIsTakenFromA200Only() async throws {
+        let good = try await LocalServer(response: answer("200 OK", body: "abc"))
+        let data = try await download(from: good)
+        XCTAssertEqual(data, Data("abc".utf8))
+        XCTAssertFalse(good.requests[0].contains("Authorization"))
+        XCTAssertFalse(good.requests[0].contains("Cookie"))
+        for status in ["404 Not Found", "500 Internal Server Error", "204 No Content"] {
+            let server = try await LocalServer(response: answer(status))
+            do {
+                _ = try await download(from: server)
+                XCTFail(status)
+            } catch {}
+        }
+    }
+
+    func testARedirectIsNotFollowed() async throws {
+        let target = try await LocalServer(response: answer("200 OK", body: "abc"))
+        let server = try await LocalServer(
+            response: answer("302 Found\r\nLocation: \(target.url.absoluteString)"))
+        do {
+            _ = try await download(from: server)
+            XCTFail("followed")
+        } catch {}
+        XCTAssertEqual(target.requests, [])
+    }
+
+    func testMoreThan16KBIsGivenUp() async throws {
+        let server = try await LocalServer(
+            response: answer("200 OK", body: String(repeating: "a", count: 17_000)))
+        do {
+            _ = try await download(from: server)
+            XCTFail("too much was taken")
+        } catch {}
+    }
+
+    func testNothingReachesTheDisk() {
+        let configuration = HeadDownload.configuration
+        XCTAssertNil(configuration.urlCache)
+        XCTAssertNil(configuration.httpCookieStorage)
+        XCTAssertFalse(configuration.httpShouldSetCookies)
+        XCTAssertNil(configuration.urlCredentialStorage)
+        XCTAssertEqual(configuration.timeoutIntervalForResource, 15)
+    }
+}

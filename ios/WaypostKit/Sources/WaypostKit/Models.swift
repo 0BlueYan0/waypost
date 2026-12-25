@@ -66,3 +66,18 @@ public struct PairResult: Decodable, Sendable, CustomStringConvertible, CustomDe
     public var debugDescription: String { description }
     public var customMirror: Mirror { Mirror(self, children: ["player": player, "server": server]) }
 }
+
+/// The hash of a skin, which names the picture of a head.
+public enum SkinCode {
+    /// It goes into the address of a picture, so nothing but a hash gets through. Leading zeros
+    /// are left out of it, so it can be shorter than 64.
+    public static func isValid(_ code: String) -> Bool {
+        (56...64).contains(code.utf8.count)
+            && code.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+}
+
+public struct SkinList: Equatable, Sendable {
+    public let skins: [UUID: String]
+    public let etag: String?
+}

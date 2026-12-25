@@ -51,7 +51,10 @@ public struct HTTPReply: Sendable {
     /// Seconds, from 1 to 60.
     public let retryAfter: Int?
 
-    public init(body: Data, status: Int, retryAfter: Int? = nil) {
+    public let etag: String?
+
+    public init(body: Data, status: Int, retryAfter: Int? = nil, etag: String? = nil) {
+        self.etag = etag
         self.body = body
         self.status = status
         // The send button stays locked this long, so a proxy's large number must not count.
@@ -178,6 +181,22 @@ public struct APIClient: Sendable, CustomStringConvertible, CustomDebugStringCon
         _ = try await perform(post("msg", ["to": to, "text": text]), expecting: 202)
     }
 
+    /// The skins of the players the server has seen. `nil` when the list is still the one `etag`
+    /// names.
+    public func skins(etag: String?) async throws -> SkinList? {
+        var request = request("GET", "skins")
+        if let etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+        let response = try await exchange(request)
+        if response.status == 304 && etag != nil { return nil }
+        let data = try check(response, expecting: 200)
+        struct Body: Decodable { let skins: [String: String] }
+        var skins: [UUID: String] = [:]
+        for (id, code) in try decode(Body.self, from: data).skins where SkinCode.isValid(code) {
+            if let id = UUID(uuidString: id) { skins[id] = code }
+        }
+        return SkinList(skins: skins, etag: response.etag)
+    }
+
     public func unpair() async throws {
         _ = try await perform(request("DELETE", "device"), expecting: 204)
     }
@@ -211,9 +230,12 @@ public struct APIClient: Sendable, CustomStringConvertible, CustomDebugStringCon
     }
 
     private func perform(_ request: URLRequest, expecting expected: Int) async throws -> Data {
-        let response: HTTPReply
+        try check(await exchange(request), expecting: expected)
+    }
+
+    private func exchange(_ request: URLRequest) async throws -> HTTPReply {
         do {
-            response = try await transport.send(request)
+            return try await transport.send(request)
         } catch let error as APIError {
             throw error
         } catch let error as CancellationError {
@@ -225,6 +247,9 @@ public struct APIClient: Sendable, CustomStringConvertible, CustomDebugStringCon
             // The original error may describe the request, headers included.
             throw APIError.network((error as? URLError)?.code ?? .unknown)
         }
+    }
+
+    private func check(_ response: HTTPReply, expecting expected: Int) throws -> Data {
         let status = response.status
         if status == expected { return response.body }
         if (200..<300).contains(status) { throw APIError.invalidResponse }
