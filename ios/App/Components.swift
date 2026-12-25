@@ -232,9 +232,15 @@ struct AvatarView: View {
                     .id(look)
             }
         }
-        // Scrolling away cancels the load, so that it is not sent if it is still waiting.
-        .task(id: load) {
-            if let load { await heads?.load(load.code) }
+        // A view of its own for every load. `task(id:)` misses a load when the id changes twice in
+        // one frame, as it does when a skin changes while a row comes into sight. Scrolling away
+        // removes the view and cancels the load, so that it is not sent if it is still waiting.
+        .background {
+            if let load {
+                Color.clear
+                    .task { await heads?.load(load.code) }
+                    .id(load)
+            }
         }
     }
 
