@@ -28,6 +28,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import waypost.common.PlayerRef;
@@ -84,6 +86,8 @@ public final class DeviceStore {
      */
     private final Set<UUID> overtaken = new HashSet<>();
 
+    private final List<Consumer<Device>> revoked = new CopyOnWriteArrayList<>();
+
     private DeviceStore(Path file, State state) {
         this.file = file;
         this.state = state;
@@ -115,7 +119,8 @@ public final class DeviceStore {
         return new DeviceStore(file, state);
     }
 
-    private static Path setAside(Path file) throws IOException {
+    /** Renames a broken file without replacing an earlier one. */
+    public static Path setAside(Path file) throws IOException {
         for (int number = 1; ; number++) {
             Path target = file.resolveSibling(file.getFileName() + ".broken-" + number);
             try {
@@ -176,11 +181,14 @@ public final class DeviceStore {
      */
     public synchronized boolean revoke(UUID player, String deviceId) {
         State next = state.copy();
-        boolean removed = next.devices().values()
-                .removeIf(d -> d.player().equals(player) && d.id().equals(deviceId));
-        if (!removed) {
+        Device found = next.devices().values().stream()
+                .filter(d -> d.player().equals(player) && d.id().equals(deviceId))
+                .findFirst()
+                .orElse(null);
+        if (found == null) {
             return false;
         }
+        next.devices().remove(found.tokenHash());
         if (next.devices().values().stream().noneMatch(d -> d.player().equals(player))) {
             next.names().remove(player);
             next.outdated().remove(player);
@@ -190,8 +198,16 @@ public final class DeviceStore {
             write(next);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
+        } finally {
+            // The device is refused from now on even if the file could not be written.
+            revoked.forEach(listener -> listener.accept(found));
         }
         return true;
+    }
+
+    /** Told about every device that is revoked, on the thread that revokes it. */
+    public void onRevoke(Consumer<Device> listener) {
+        revoked.add(listener);
     }
 
     /** Records the player's current name. A failure to save it is only logged. */

@@ -89,7 +89,7 @@ A `404` with `no_map`, or with `not_found` from a mod that is too old, means tha
 
 The settings belong to one device. `methods` are the ways this server can send, and apps ignore those they do not know. `method` is the one in use. Only `bark` exists so far, with the address the Bark app shows as `url`: `https://`, a host and the key. The mod does not connect to private addresses.
 
-`state` is `off`, `on`, or `failed` when Bark no longer knows the key. The settings are kept then, and nothing is sent until a `PUT` brings another `url`.
+`state` is `off`, `on`, or `failed` when Bark no longer knows the key. The settings are kept then, and nothing is sent until a `PUT` brings a `url`, which may be the same one.
 
 `PUT` replaces all of the settings. Without `url` the stored one stays, which is a `bad_request` if there is none. The first `PUT` turns notifications on, so apps send a test before it. The test uses the stored `url` if it has none of its own, and changes nothing.
 

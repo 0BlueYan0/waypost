@@ -39,6 +39,7 @@ import waypost.common.Json;
 import waypost.common.PlayerRef;
 import waypost.common.WaypostConfig;
 import waypost.common.WaypostCore;
+import waypost.common.push.BarkClient;
 
 /** A core with a fake game, and a client that speaks HTTP over a plain socket. */
 final class Support {
@@ -178,11 +179,28 @@ final class Support {
 
         Fixture(Path dir, String publicUrl, String bluemapUrl, WaypostServer.Tuning tuning)
                 throws IOException {
+            this(dir, publicUrl, bluemapUrl, tuning, new BarkClient());
+        }
+
+        /** With notifications going to a fake Bark. */
+        Fixture(Path dir, BarkClient bark) throws IOException {
+            this(dir, PUBLIC_URL, "", null, bark);
+        }
+
+        private Fixture(Path dir, String publicUrl, String bluemapUrl, WaypostServer.Tuning tuning,
+                BarkClient bark) throws IOException {
             this.dir = dir;
             core = WaypostCore.start(dir,
                     new WaypostConfig(publicUrl, "127.0.0.1", 0, 30, bluemapUrl), game,
-                    tuning != null ? tuning : tuning(clock));
+                    tuning != null ? tuning : tuning(clock), bark);
             port = core.port();
+        }
+
+        /** Without a body if it is null. */
+        Response call(String method, String path, String token, String body)
+                throws IOException {
+            return Support.request(port, method, path, auth(token),
+                    body == null ? null : body.getBytes(StandardCharsets.UTF_8));
         }
 
         /** The path of a new pairing page for the player. */

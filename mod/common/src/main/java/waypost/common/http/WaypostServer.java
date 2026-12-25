@@ -23,7 +23,10 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
@@ -47,6 +50,9 @@ import waypost.common.WaypostCore;
 import waypost.common.auth.DeviceStore;
 import waypost.common.auth.PairingService;
 import waypost.common.auth.RateLimiter;
+import waypost.common.push.BarkClient;
+import waypost.common.push.PushStore;
+import waypost.common.push.Pusher;
 import waypost.common.store.EventStore;
 import waypost.common.store.Skins;
 
@@ -72,6 +78,8 @@ public final class WaypostServer {
     private static final int MAX_DEVICE_NAME = 64;
     private static final int DEFAULT_LIMIT = 50;
     private static final int MAX_LIMIT = 200;
+    private static final int MAX_FOLLOWED = 50;
+    private static final Set<String> LANGUAGES = Set.of("zh-Hant", "en");
     private static final String PAIRING = "pairing";
     private static final String MAP_COOKIE = "waypost_map";
     /**
@@ -144,6 +152,7 @@ public final class WaypostServer {
     private final String prefix;
     private final RateLimiter messages;
     private final RateLimiter pairFailures;
+    private final RateLimiter pushTests;
     private final Object pairLock = new Object();
 
     /** How many requests may be waiting for the body of a pairing at once. */
@@ -176,6 +185,7 @@ public final class WaypostServer {
         this.prefix = pathOf(config.publicUrl());
         this.messages = new RateLimiter(5, Duration.ofSeconds(10), tuning.clock());
         this.pairFailures = new RateLimiter(10, Duration.ofMinutes(1), tuning.clock());
+        this.pushTests = new RateLimiter(5, Duration.ofMinutes(1), tuning.clock());
         this.http = bind(config.bind(), config.port());
         this.timer = new ScheduledThreadPoolExecutor(1, threads("waypost-timer"));
         timer.setRemoveOnCancelPolicy(true);
@@ -383,6 +393,18 @@ public final class WaypostServer {
                 case "/api/v1/map/session" -> {
                     require(exchange, "POST");
                     mapSession(exchange);
+                }
+                case "/api/v1/push" -> {
+                    switch (exchange.getRequestMethod()) {
+                        case "GET" -> push(exchange);
+                        case "PUT" -> setPush(exchange);
+                        case "DELETE" -> deletePush(exchange);
+                        default -> throw new Refusal(405, "method_not_allowed");
+                    }
+                }
+                case "/api/v1/push/test" -> {
+                    require(exchange, "POST");
+                    testPush(exchange);
                 }
                 case "/api/v1/device" -> {
                     require(exchange, "DELETE");
@@ -641,6 +663,131 @@ public final class WaypostServer {
         deadlines.get().disarm();
         devices.revoke(device.player(), device.id());
         sendEmpty(exchange, 204);
+    }
+
+    private void push(HttpExchange exchange) throws IOException, Refusal {
+        DeviceStore.Device device = authenticate(exchange);
+        deadlines.get().disarm();
+        Optional<PushStore.Settings> settings = core.pusher().store().get(device.id());
+        JsonObject response = new JsonObject();
+        JsonArray methods = new JsonArray();
+        methods.add(PushStore.Settings.BARK);
+        response.add("methods", methods);
+        response.addProperty("state",
+                settings.map(s -> s.failed() ? "failed" : "on").orElse("off"));
+        settings.ifPresent(s -> s.toJson().entrySet()
+                .forEach(field -> response.add(field.getKey(), field.getValue())));
+        sendJson(exchange, 200, response.toString());
+    }
+
+    private void setPush(HttpExchange exchange) throws IOException, Refusal {
+        DeviceStore.Device device = authenticate(exchange);
+        JsonObject body = body(exchange);
+        String language = pushLanguage(body);
+        boolean msg = flag(body, "msg");
+        boolean mention = flag(body, "mention");
+        boolean follow = flag(body, "follow");
+        boolean death = flag(body, "death");
+        boolean advancement = flag(body, "advancement");
+        List<PlayerRef> followed = followed(body, device.player());
+        PushStore store = core.pusher().store();
+        store.update(device.id(), stored -> {
+            String url = pushAddress(body, stored);
+            // Only a new address, which may be the same one, ends a failure.
+            boolean failed =
+                    !body.has("url") && stored.map(PushStore.Settings::failed).orElse(false);
+            return new PushStore.Settings(device.id(), device.player(), url, language, msg,
+                    mention, follow, death, advancement, followed, failed);
+        });
+        // It may have been revoked while the settings were being saved.
+        if (devices.list(device.player()).stream().noneMatch(d -> d.id().equals(device.id()))) {
+            store.remove(device.id());
+        }
+        sendEmpty(exchange, 204);
+    }
+
+    private void testPush(HttpExchange exchange) throws IOException, Refusal {
+        DeviceStore.Device device = authenticate(exchange);
+        JsonObject body = body(exchange);
+        String language = pushLanguage(body);
+        String url = pushAddress(body, core.pusher().store().get(device.id()));
+        if (!pushTests.tryAcquire(device.id())) {
+            throw new Refusal(429, "rate_limited", pushTests.secondsUntilFree(device.id()));
+        }
+        Pusher.TestResult result = core.pusher().test(url, language);
+        if (result == Pusher.TestResult.BUSY) {
+            throw new Refusal(429, "rate_limited");
+        }
+        // Without the reason, which would tell what answers in the network of the server.
+        if (result == Pusher.TestResult.FAILED) {
+            throw new Refusal(502, "push_failed");
+        }
+        sendEmpty(exchange, 204);
+    }
+
+    private void deletePush(HttpExchange exchange) throws IOException, Refusal {
+        DeviceStore.Device device = authenticate(exchange);
+        deadlines.get().disarm();
+        core.pusher().store().remove(device.id());
+        sendEmpty(exchange, 204);
+    }
+
+    /** Also checks the method, the only one being Bark. */
+    private static String pushLanguage(JsonObject body) throws Refusal {
+        String language = string(body, "language");
+        if (!string(body, "method").equals(PushStore.Settings.BARK)
+                || !LANGUAGES.contains(language)) {
+            throw new Refusal(400, "bad_request");
+        }
+        return language;
+    }
+
+    /** The one in the request, or else the stored one. */
+    private static String pushAddress(JsonObject body, Optional<PushStore.Settings> stored)
+            throws Refusal {
+        if (body.has("url")) {
+            return BarkClient.address(string(body, "url"))
+                    .orElseThrow(() -> new Refusal(400, "bad_url"));
+        }
+        return stored.map(PushStore.Settings::url)
+                .orElseThrow(() -> new Refusal(400, "bad_request"));
+    }
+
+    private static boolean flag(JsonObject body, String name) throws Refusal {
+        JsonElement value = body.get(name);
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean()) {
+            throw new Refusal(400, "bad_request");
+        }
+        return value.getAsBoolean();
+    }
+
+    private static List<PlayerRef> followed(JsonObject body, UUID self) throws Refusal {
+        JsonElement value = body.get("followed");
+        if (value == null || !value.isJsonArray() || value.getAsJsonArray().size() > MAX_FOLLOWED) {
+            throw new Refusal(400, "bad_request");
+        }
+        List<PlayerRef> followed = new ArrayList<>();
+        Set<UUID> seen = new HashSet<>();
+        for (JsonElement element : value.getAsJsonArray()) {
+            if (!element.isJsonObject()) {
+                throw new Refusal(400, "bad_request");
+            }
+            String id = string(element.getAsJsonObject(), "uuid");
+            String name = clean(string(element.getAsJsonObject(), "name"));
+            UUID uuid;
+            try {
+                uuid = UUID.fromString(id);
+            } catch (IllegalArgumentException e) {
+                throw new Refusal(400, "bad_request");
+            }
+            // fromString also accepts shortened forms.
+            if (!uuid.toString().equalsIgnoreCase(id) || uuid.equals(self) || !seen.add(uuid)
+                    || name.isBlank() || name.length() > MAX_DEVICE_NAME) {
+                throw new Refusal(400, "bad_request");
+            }
+            followed.add(new PlayerRef(uuid, name));
+        }
+        return followed;
     }
 
     /** Hands a request to the threads of the map, which answer and close it. */

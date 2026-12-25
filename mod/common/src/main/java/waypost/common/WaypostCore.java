@@ -22,6 +22,9 @@ import org.slf4j.LoggerFactory;
 import waypost.common.auth.DeviceStore;
 import waypost.common.auth.PairingService;
 import waypost.common.http.WaypostServer;
+import waypost.common.push.BarkClient;
+import waypost.common.push.PushStore;
+import waypost.common.push.Pusher;
 import waypost.common.store.EventPipeline;
 import waypost.common.store.EventStore;
 import waypost.common.store.Skins;
@@ -37,6 +40,8 @@ public final class WaypostCore implements Closeable {
     private final PairingService pairing;
     private final EventStore events;
     private final Skins skins;
+    private final PushStore pushStore;
+    private Pusher pusher;
     /** Who each pairing link is for, which the page shows. At most one per player. */
     private final Map<String, PlayerRef> links = new HashMap<>();
     private WaypostServer server;
@@ -45,7 +50,8 @@ public final class WaypostCore implements Closeable {
     private boolean closed;
 
     private WaypostCore(WaypostConfig config, Clock clock, DeviceStore devices, EventStore events,
-            Skins skins) {
+            Skins skins, PushStore pushStore) {
+        this.pushStore = pushStore;
         this.config = config;
         this.clock = clock;
         this.devices = devices;
@@ -66,6 +72,12 @@ public final class WaypostCore implements Closeable {
     /** With other intervals and limits, for tests. */
     public static WaypostCore start(Path dataDir, WaypostConfig config, GameBridge game,
             WaypostServer.Tuning tuning) throws IOException {
+        return start(dataDir, config, game, tuning, new BarkClient());
+    }
+
+    /** With another way to reach Bark, for tests. */
+    public static WaypostCore start(Path dataDir, WaypostConfig config, GameBridge game,
+            WaypostServer.Tuning tuning, BarkClient bark) throws IOException {
         WaypostCore core = null;
         EventStore events = null;
         boolean started = false;
@@ -76,8 +88,9 @@ public final class WaypostCore implements Closeable {
             DeviceStore devices = DeviceStore.open(dataDir.resolve("devices.json"));
             UUID id = serverId(dataDir.resolve("server-id"));
             Skins skins = Skins.open(dataDir.resolve("skins.json"));
-            core = new WaypostCore(config, tuning.clock(), devices, events, skins);
-            core.run(game, id, tuning);
+            PushStore pushStore = PushStore.open(dataDir.resolve("push.json"));
+            core = new WaypostCore(config, tuning.clock(), devices, events, skins, pushStore);
+            core.run(game, id, tuning, bark);
             started = true;
             return core;
         } catch (RuntimeException e) {
@@ -94,11 +107,16 @@ public final class WaypostCore implements Closeable {
         }
     }
 
-    private void run(GameBridge game, UUID id, WaypostServer.Tuning tuning) throws IOException {
+    private void run(GameBridge game, UUID id, WaypostServer.Tuning tuning, BarkClient bark)
+            throws IOException {
         // Binds first, which is what most likely fails, before there is any thread to stop.
         server = new WaypostServer(
                 this, config, game, id, events, pairing, this::pairView, tuning);
-        pipeline = new EventPipeline(events, QUEUE_CAPACITY, server::publish);
+        pusher = new Pusher(pushStore, devices, game, skins, id, clock, bark);
+        pipeline = new EventPipeline(events, QUEUE_CAPACITY, event -> {
+            server.publish(event);
+            pusher.offer(event);
+        });
         cleanup = Executors.newSingleThreadScheduledExecutor(task -> {
             Thread thread = new Thread(task, "waypost-cleanup");
             thread.setDaemon(true);
@@ -195,6 +213,11 @@ public final class WaypostCore implements Closeable {
         return skins;
     }
 
+    /** Notifications, and their settings for each device. */
+    public Pusher pusher() {
+        return pusher;
+    }
+
     /**
      * A one-time link to a page that adds a phone for the player. The player's earlier link stops
      * working. May write a file, so it must not be called on the game's main thread.
@@ -242,6 +265,10 @@ public final class WaypostCore implements Closeable {
             return;
         }
         closed = true;
+        // Before the server, which would wait for the requests that wait for them.
+        if (pusher != null) {
+            pusher.stopTests();
+        }
         if (server != null) {
             server.stopAccepting();
         }
@@ -250,6 +277,9 @@ public final class WaypostCore implements Closeable {
         }
         if (server != null) {
             server.close();
+        }
+        if (pusher != null) {
+            pusher.close();
         }
         if (cleanup != null) {
             cleanup.shutdown();

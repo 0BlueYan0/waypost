@@ -33,6 +33,13 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
+// The same file the apps read, not a copy of it.
+tasks.named('processResources') {
+    from(rootProject.file('protocol/game-text.zh-Hant.json')) {
+        into 'waypost'
+    }
+}
+
 tasks.named('test') {
     useJUnitPlatform()
     // On Linux the server built into Java, which the tests imitate others with, otherwise takes

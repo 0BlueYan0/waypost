@@ -95,6 +95,21 @@ class DeviceStoreTest {
     }
 
     @Test
+    void revokingIsToldOnceEvenIfItCannotBeSaved() throws IOException {
+        DeviceStore.Issued phone = pair(ALEX, "Phone");
+        DeviceStore.Issued tablet = pair(ALEX, "Tablet");
+        java.util.List<String> told = new java.util.ArrayList<>();
+        store.onRevoke(device -> told.add(device.id()));
+        store.revoke(ALEX.uuid(), "nothing");
+        store.revoke(SAM.uuid(), phone.device().id());
+        store.revoke(ALEX.uuid(), phone.device().id());
+        blockWrites();
+        org.junit.jupiter.api.Assertions.assertThrows(java.io.UncheckedIOException.class,
+                () -> store.revoke(ALEX.uuid(), tablet.device().id()));
+        assertEquals(java.util.List.of(phone.device().id(), tablet.device().id()), told);
+    }
+
+    @Test
     void tokenWorksAfterReopeningAndNotAfterRevoking() throws IOException {
         DeviceStore.Issued issued = pair(ALEX, "Phone");
         reopen();

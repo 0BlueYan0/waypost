@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import waypost.common.push.BarkClient;
 import waypost.common.store.Skins;
 
 class SamplesTest {
@@ -96,6 +97,15 @@ class SamplesTest {
         JsonObject response = sample("map-session-response.json");
         assertTrue(response.get("cookie").getAsString().matches("[A-Za-z0-9_-]{43}"));
         assertEquals(3600, response.get("maxAge").getAsInt());
+    }
+
+    @Test
+    void theAddressesInThePushSamplesAreOfBark() throws IOException {
+        for (String name : List.of(
+                "push-request.json", "push-response.json", "push-test-request.json")) {
+            String url = sample(name).get("url").getAsString();
+            assertEquals(Optional.of(url), BarkClient.address(url), name);
+        }
     }
 
     private static JsonObject sample(String name) throws IOException {
