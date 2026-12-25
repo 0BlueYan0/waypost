@@ -133,8 +133,11 @@ final class FakeServer: @unchecked Sendable {
         }
 
         func lines(_ request: URLRequest) async throws -> AsyncThrowingStream<String, any Error> {
+            let (stream, continuation) = AsyncThrowingStream<String, any Error>.makeStream()
+            // Open before anyone can see the request or the report, or a test pushes to no stream.
             let (status, down) = server.lock.withLock {
                 server.log.append(request)
+                if !server.down && server.streamStatus == 200 { server.streams.append(continuation) }
                 return (server.streamStatus, server.down)
             }
             if down || status != 200 {
@@ -143,8 +146,6 @@ final class FakeServer: @unchecked Sendable {
                 throw APIError(status: status, body: Data())
             }
             await report(true)
-            let (stream, continuation) = AsyncThrowingStream<String, any Error>.makeStream()
-            server.lock.withLock { server.streams.append(continuation) }
             return stream
         }
     }

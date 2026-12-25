@@ -113,11 +113,15 @@ final class PictureTests: XCTestCase {
         window.rootViewController = controller
         window.isHidden = false
         window.layoutIfNeeded()
-        // The window still gets the insets of the simulated phone. The small one only has a
-        // status bar, 20 high.
+        // The view still gets the insets of the simulated phone. The small one only has a status
+        // bar, 20 high. They only arrive once the window has been on screen for a moment.
+        try await Task.sleep(for: .milliseconds(200))
+        let simulated = controller.view.safeAreaInsets
         controller.additionalSafeAreaInsets = UIEdgeInsets(
-            top: 20 - window.safeAreaInsets.top, left: 0, bottom: -window.safeAreaInsets.bottom, right: 0)
+            top: 20 - simulated.top, left: 0, bottom: -simulated.bottom, right: 0)
         try await Task.sleep(for: .seconds(2))
+        XCTAssertEqual(controller.view.safeAreaInsets.top, 20, accuracy: 0.5)
+        XCTAssertEqual(controller.view.safeAreaInsets.bottom, 0, accuracy: 0.5)
         let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
             window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
         }
