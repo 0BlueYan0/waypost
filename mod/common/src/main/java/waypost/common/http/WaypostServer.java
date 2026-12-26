@@ -82,6 +82,7 @@ public final class WaypostServer {
     private static final Set<String> LANGUAGES = Set.of("zh-Hant", "en");
     private static final String PAIRING = "pairing";
     private static final String MAP_COOKIE = "waypost_map";
+    private static final String NO_DELAY = "sun.net.httpserver.nodelay";
     /**
      * Map files are large, so a phone only has to keep taking them within the time of a request. This
      * many times that is the most a request of the map can take.
@@ -209,6 +210,12 @@ public final class WaypostServer {
         // HttpServer leaves resources open when binding fails, so find out without it first.
         try (ServerSocketChannel probe = ServerSocketChannel.open()) {
             probe.bind(address);
+        }
+        // Without this every answer on a connection that is used again takes about 50 ms longer on
+        // Linux, and reverse proxies use theirs again. Java reads it once, when its server is first
+        // used, so it has no effect if another mod was first.
+        if (System.getProperty(NO_DELAY) == null) {
+            System.setProperty(NO_DELAY, "true");
         }
         return HttpServer.create(address, 0);
     }
