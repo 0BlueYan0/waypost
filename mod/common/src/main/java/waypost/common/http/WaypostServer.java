@@ -698,6 +698,9 @@ public final class WaypostServer {
         JsonArray methods = new JsonArray();
         methods.add(PushStore.Settings.BARK);
         response.add("methods", methods);
+        JsonArray kinds = new JsonArray();
+        PushStore.Settings.KINDS.forEach(kinds::add);
+        response.add("kinds", kinds);
         response.addProperty("state",
                 settings.map(s -> s.failed() ? "failed" : "on").orElse("off"));
         settings.ifPresent(s -> s.toJson().entrySet()
@@ -714,6 +717,8 @@ public final class WaypostServer {
         boolean follow = flag(body, "follow");
         boolean death = flag(body, "death");
         boolean advancement = flag(body, "advancement");
+        // Apps from before there were quests do not send it.
+        boolean quest = body.has("quest") && flag(body, "quest");
         List<PlayerRef> followed = followed(body, device.player());
         PushStore store = core.pusher().store();
         store.update(device.id(), stored -> {
@@ -722,7 +727,7 @@ public final class WaypostServer {
             boolean failed =
                     !body.has("url") && stored.map(PushStore.Settings::failed).orElse(false);
             return new PushStore.Settings(device.id(), device.player(), url, language, msg,
-                    mention, follow, death, advancement, followed, failed);
+                    mention, follow, death, advancement, quest, followed, failed);
         });
         // It may have been revoked while the settings were being saved.
         if (devices.list(device.player()).stream().noneMatch(d -> d.id().equals(device.id()))) {

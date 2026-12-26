@@ -13,18 +13,32 @@ public struct PushSettings: Codable, Hashable, Sendable {
     public var follow: Bool
     public var death: Bool
     public var advancement: Bool
+    public var quest: Bool
     public var followed: [Player]
 
     public init(
         msg: Bool = true, mention: Bool = true, follow: Bool = true, death: Bool = false,
-        advancement: Bool = false, followed: [Player] = []
+        advancement: Bool = false, quest: Bool = false, followed: [Player] = []
     ) {
         self.msg = msg
         self.mention = mention
         self.follow = follow
         self.death = death
         self.advancement = advancement
+        self.quest = quest
         self.followed = followed
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        msg = try fields.decode(Bool.self, forKey: .msg)
+        mention = try fields.decode(Bool.self, forKey: .mention)
+        follow = try fields.decode(Bool.self, forKey: .follow)
+        death = try fields.decode(Bool.self, forKey: .death)
+        advancement = try fields.decode(Bool.self, forKey: .advancement)
+        // A mod from before there were quests does not have it.
+        quest = try fields.decodeIfPresent(Bool.self, forKey: .quest) ?? false
+        followed = try fields.decode([Player].self, forKey: .followed)
     }
 }
 
@@ -34,16 +48,20 @@ public struct PushStatus: Decodable, Sendable, CustomStringConvertible, CustomDe
 {
     /// The ways this server can send. Apps leave out those they do not know.
     public let methods: [String]
+    /// Whether the server can tell about finished quests.
+    public let knowsQuests: Bool
     public let state: PushState
     public let url: String?
     /// The defaults while notifications are off, as the server has none then.
     public let settings: PushSettings
 
-    private enum CodingKeys: CodingKey { case methods, state, url }
+    private enum CodingKeys: CodingKey { case methods, kinds, state, url }
 
     public init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         methods = try fields.decode([String].self, forKey: .methods)
+        knowsQuests =
+            try fields.decodeIfPresent([String].self, forKey: .kinds)?.contains("quest") ?? false
         state = try fields.decode(PushState.self, forKey: .state)
         url = try fields.decodeIfPresent(String.self, forKey: .url)
         settings = state == .off ? PushSettings() : try PushSettings(from: decoder)

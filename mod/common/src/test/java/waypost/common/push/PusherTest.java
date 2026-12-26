@@ -104,7 +104,7 @@ class PusherTest {
     private String phone(PlayerRef player, String key) {
         String device = phones.pair(player);
         phones.settings(device, new PushStore.Settings(device, player.uuid(),
-                "https://bark.example/" + key, "en", true, true, false, true, false, List.of(),
+                "https://bark.example/" + key, "en", true, true, false, true, false, false, List.of(),
                 false));
         return device;
     }
@@ -248,7 +248,7 @@ class PusherTest {
 
     private void onlyPrivate(String device, PlayerRef player, String key) {
         phones.settings(device, new PushStore.Settings(device, player.uuid(),
-                "https://bark.example/" + key, "en", true, false, false, false, false, List.of(),
+                "https://bark.example/" + key, "en", true, false, false, false, false, false, List.of(),
                 false));
     }
 

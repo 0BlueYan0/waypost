@@ -2,6 +2,14 @@
   "methods": [
     "bark"
   ],
+  "kinds": [
+    "msg",
+    "mention",
+    "follow",
+    "death",
+    "advancement",
+    "quest"
+  ],
   "state": "on",
   "method": "bark",
   "url": "https://api.day.app/AbCdEf123456",
@@ -11,6 +19,7 @@
   "follow": true,
   "death": false,
   "advancement": false,
+  "quest": true,
   "followed": [
     {
       "uuid": "b3a7d0c4-1e62-4f7f-8a35-90c1d2e3f405",

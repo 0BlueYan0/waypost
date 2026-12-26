@@ -17,6 +17,10 @@ Everything is JSON in UTF-8 over HTTPS. Paths start with `/api/v1`, except the p
 | `GET /api/v1/map` | | `200` `map-response` |
 | `POST /api/v1/map/session` | | `200` `map-session-response` |
 | `GET /map/...` | the cookie `waypost_map` | the web map, see below |
+| `GET /api/v1/quests?lang=<language>` | optional `If-None-Match` header | `200` `quests-response` with an `ETag` header, or `304` |
+| `GET /api/v1/quests/chapter/<id>?lang=<language>` | optional `If-None-Match` header | `200` `quest-chapter-response` with an `ETag` header, or `304` |
+| `GET /api/v1/quests/state?lang=<language>` | optional `If-None-Match` header | `200` `quest-state-response` with an `ETag` header, or `304` |
+| `POST /api/v1/quests/icons` | `quest-icons-request` | `200` `quest-icons-response` |
 | `GET /api/v1/push` | | `200` `push-response` or `push-off-response` |
 | `PUT /api/v1/push` | `push-request` | `204` |
 | `POST /api/v1/push/test` | `push-test-request` | `204` once the notification service took it |
@@ -57,7 +61,7 @@ The QR code contains `waypost://pair?u=<public address>&c=<code>`, with the addr
 | `join`, `leave` | `player` |
 | `death` | `player`, `text`, `key`, `args` |
 | `advancement` | `player`, `text` (the title), and if the title is translatable `key` and `args` |
-| `quest` | `player`, `text`. Reserved, not sent yet |
+| `quest` | `player`, `text` (the title). Without `player` if the server cannot tell who finished it. A quest that the game can hide from somebody is not told |
 | `chat` | `player`, `text`, `source` |
 | `msg` | `player`, `to`, `text`, `source` |
 | `server_start`, `server_stop` | |
@@ -88,9 +92,39 @@ The map is the website of BlueMap on the same server, which the mod passes on un
 
 A `404` with `no_map`, or with `not_found` from a mod that is too old, means that there is no map.
 
+## Quests
+
+The quests of FTB Quests, for one player and in one language, `zh-Hant` or `en`. The answers never have anything the player cannot see in the game: a quest that is still secret is in none of them, not even in `needs`. All of it is only for reading.
+
+`quests` is the whole book, enough to draw every chapter. Groups, chapters and quests are in the order of the game. A chapter without a `group` comes before all groups. Chapters the game does not list for the player are left out, and so are groups without a chapter.
+
+| Field of a quest | Meaning |
+|---|---|
+| `title` | Left out if the quest has none |
+| `x`, `y`, `size` | The centre and the diameter, in the units of the game. `y` grows downwards |
+| `shape` | `circle`, `square`, `rsquare`, `diamond`, `pentagon`, `hexagon`, `octagon`, `gear`, `heart` or `none`. Draw one you do not know as a circle |
+| `needs` | The quests that come before it, which can be in another chapter. Can be empty for a quest that cannot be started yet, when what is missing is secret |
+| `enough` | How many of `needs` it takes. Left out if it takes all of them, or as many as are left without the secret ones. Only for showing: `quests/state` says what can be started, and some quests only need the ones before them to be started |
+| `lines` | Those of `needs` to draw a line to. Left out if it is all of them |
+| `icon` | A picture to ask `quests/icons` for. Left out if there is none |
+
+`links` are places where a chapter shows a quest of another chapter again. They do not count for its progress.
+
+`quests/chapter/<id>` has what the quests of a chapter say. `tasks` are in the order of the game, with a `type` of `item`, `kill`, `go` (somewhere), `goal` (an advancement), `check` (ticked by the player) or `other`, and the `max` to reach. `rewards` have a `type` of `item`, `xp`, `levels`, `random`, `choice` or `other`. Both can have a `title`, an `icon` and, for rewards, a `count`. Treat a `type` you do not know as `other`. `repeat` and `optional` are left out if false. `hidden` is `text` if the game does not show the text yet, and `all` if it shows only the title.
+
+`text` is a list of paragraphs. One is either `{"divider": true}` or has `runs` of text `t` with the same style: `b` bold, `i` italic, and `c` one of the 16 color names of Minecraft, such as `gold` or `dark_red`.
+
+`quests/state` is how far the team of the player is. `half` has quests with some progress, with the progress of each of their tasks in the order of `tasks`. With `locked` something before it is still missing. `unclaimed` are those of `done` with a reward this player has not taken yet, which differs between the players of a team. Every quest of the book that is in none of the lists cannot be started yet.
+
+`book` is a tag that changes whenever `quests` or any chapter would be answered differently for this player, also when only a `hidden` changes. It is not an `ETag`. Remember the one you had before you asked for the book and the chapters, and ask for them again, with their own `ETag`s, when it differs.
+
+`quests/icons` takes at most 64 names and answers with PNG files in Base64. Names it does not know are left out. A name always stands for the same picture, so keep them. A picture is square.
+
+A `404` with `no_quests`, or with `not_found` from a mod that is too old, means that there are no quests. A `404` with `no_chapter` only means that this chapter is gone or hidden by now: ask for the book again. While the server still reads them the answer is a `503` with a `Retry-After` header.
+
 ## Notifications
 
-The settings belong to one device. `methods` are the ways this server can send, and apps ignore those they do not know. `method` is the one in use. Only `bark` exists so far, with the address of the phone at Bark as `url`: `https://`, a host and the key. Whatever follows the key is cut off. What the Bark app copies can be a whole `curl` command, so apps take the address out of it. In the example with JSON the path is `/push`, and the key is the `device_key`. The mod does not connect to private addresses.
+The settings belong to one device. `methods` are the ways this server can send, and apps ignore those they do not know. `kinds` are the switches of the table below that this server knows. A mod too old for `kinds` knows all but `quest`. `method` is the one in use. Only `bark` exists so far, with the address of the phone at Bark as `url`: `https://`, a host and the key. Whatever follows the key is cut off. What the Bark app copies can be a whole `curl` command, so apps take the address out of it. In the example with JSON the path is `/push`, and the key is the `device_key`. The mod does not connect to private addresses.
 
 `state` is `off`, `on`, or `failed` when Bark no longer knows the key. The settings are kept then, and nothing is sent until a `PUT` brings a `url`, which may be the same one.
 
@@ -101,7 +135,7 @@ The settings belong to one device. `methods` are the ways this server can send, 
 | `msg` | somebody sends the player a `/msg` |
 | `mention` | the name of the player is in the public chat of somebody else |
 | `follow` | one of `followed` joins, at most 50 players |
-| `death`, `advancement` | anybody dies or earns an advancement |
+| `death`, `advancement`, `quest` | anybody dies, earns an advancement or finishes a quest. `quest` is off if it is left out, and an event without `player` sends nothing |
 
 Nothing is sent while the player is in the game. `language` is `zh-Hant` or `en`. The text of the message is part of the notification, so the notification service can read it.
 
@@ -138,6 +172,8 @@ The body is `{"error": "<code>"}`.
 | 403 | `not_allowed` | The player is banned or not on the whitelist |
 | 404 | `unknown_player` | Nobody with that name is online or has paired |
 | 404 | `no_map` | BlueMap is not there or does not answer |
+| 404 | `no_quests` | FTB Quests is not there |
+| 404 | `no_chapter` | No such chapter of quests |
 | 404 | `not_found` | No such path |
 | 405 | `method_not_allowed` | The path does not take that method |
 | 410 | `code_expired` | The pairing code is wrong, used or expired |
@@ -145,7 +181,7 @@ The body is `{"error": "<code>"}`.
 | 429 | `rate_limited` | Too many requests, or 64 streams are already open |
 | 500 | `internal` | The server failed. Its log says why |
 | 502 | `push_failed` | The notification service refused the test or could not be reached |
-| 503 | | Too many requests for the map, from `GET /api/v1/map` without a body. Ask again later |
+| 503 | | Too many requests for the map, or the quests are not read yet. Without a body. Ask again later |
 
 Lengths are counted in UTF-16 code units, like Minecraft does: `length()` in Java and Kotlin, `utf16.count` in Swift.
 

@@ -1,0 +1,122 @@
+{
+  "groups": [
+    {
+      "id": "2B51AC12041E3F89",
+      "title": "科技"
+    },
+    {
+      "id": "02FE661031A105D8"
+    }
+  ],
+  "chapters": [
+    {
+      "id": "5B00676D79306EA2",
+      "title": "歡迎",
+      "quests": [
+        {
+          "id": "3BC0A50886A3222B",
+          "title": "Welcome!",
+          "x": 0,
+          "y": -0.5,
+          "shape": "pentagon",
+          "size": 3,
+          "needs": []
+        }
+      ]
+    },
+    {
+      "id": "100C477F4E63F20A",
+      "title": "動力機械",
+      "group": "2B51AC12041E3F89",
+      "quests": [
+        {
+          "id": "7BD3C3E7B2C5A001",
+          "title": "動力機械",
+          "x": 0,
+          "y": 0,
+          "shape": "gear",
+          "size": 3,
+          "needs": [],
+          "icon": "a6b1880837d5e928dfd222acd61aaee3"
+        },
+        {
+          "id": "7BD3C3E7B2C5A002",
+          "title": "安山合金",
+          "x": 2.5,
+          "y": 0,
+          "shape": "gear",
+          "size": 1.5,
+          "needs": [
+            "7BD3C3E7B2C5A001"
+          ],
+          "icon": "fa809e700352670b7891701a266e9d20"
+        },
+        {
+          "id": "2BB3DB19D5EFC7E2",
+          "title": "離合器",
+          "x": 4,
+          "y": -1.5,
+          "shape": "gear",
+          "size": 1,
+          "needs": [
+            "7BD3C3E7B2C5A002"
+          ],
+          "icon": "c278be9e224723ac90087b41a7b39f53"
+        },
+        {
+          "id": "54EC1C7FC1DA9107",
+          "title": "可調式鎖鏈傳動器",
+          "x": 5,
+          "y": -1.5,
+          "shape": "hexagon",
+          "size": 1,
+          "needs": [
+            "7BD3C3E7B2C5A002"
+          ],
+          "lines": []
+        },
+        {
+          "id": "7BD3C3E7B2C5A005",
+          "x": 6,
+          "y": 0.5,
+          "shape": "none",
+          "size": 0.75,
+          "needs": [
+            "2BB3DB19D5EFC7E2",
+            "54EC1C7FC1DA9107"
+          ],
+          "enough": 1,
+          "lines": [
+            "2BB3DB19D5EFC7E2"
+          ]
+        },
+        {
+          "id": "7BD3C3E7B2C5A006",
+          "title": "建造列車",
+          "x": 7,
+          "y": 0.5,
+          "shape": "rsquare",
+          "size": 1.25,
+          "needs": [
+            "7BD3C3E7B2C5A005"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "007B547630FF0478",
+      "group": "02FE661031A105D8",
+      "quests": [],
+      "links": [
+        {
+          "id": "7BD3C3E7B2C5A0FF",
+          "quest": "2BB3DB19D5EFC7E2",
+          "x": 1,
+          "y": 2,
+          "shape": "circle",
+          "size": 1
+        }
+      ]
+    }
+  ]
+}

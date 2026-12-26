@@ -36,6 +36,7 @@ struct Palette: Hashable, Sendable {
     let land, hill, water, road, node, nodeLine, done, note1, note2, note3, noteInk: Paint
     let glow, dim, moonlight, moon: Paint
     let mapEdge, mapLoad, markBg, markInk, switchOff, knob, sun, sunInk, string: Paint
+    let questEdge, questLock, questHalf: Paint
 
     static func value(dark: Bool, lightsOut: Bool) -> Palette {
         Palette(dark: dark, lightsOut: lightsOut)
@@ -129,6 +130,9 @@ struct Palette: Hashable, Sendable {
         sun = pick(0xFFD466, 0xF0B62E)
         sunInk = pick(0x3A2700, 0x2B1D00)
         string = pick(0xB8322F, 0xF0807A)
+        questEdge = pick(0x4A3220, 0x1C120A)
+        questLock = pick(0xE3C7A8, 0x7C5836)
+        questHalf = pick(0xFFFFFF, 0xF3EBDD)
 
         // Out, the lamp has no halo and the moon shines in instead.
         glow =
@@ -142,6 +146,30 @@ struct Palette: Hashable, Sendable {
             : dark ? Paint(0xA3AEFF, alpha: 0.10) : Paint(0xDCE4FF, alpha: 0.16)
         // By day the circle in the window is the sun, painted like the lamp.
         moon = lightsOut ? Paint(0xF1F2FA) : shade
+    }
+
+    /// A color of the game, readable on the sheet.
+    func gameText(_ color: GameColor) -> Paint {
+        let (light, night): (UInt32, UInt32) =
+            switch color {
+            case .black: (0x1A1C2B, 0xC9CDDE)
+            case .darkBlue: (0x1F2FA8, 0x93A2FF)
+            case .darkGreen: (0x1B6B33, 0x5FD083)
+            case .darkAqua: (0x0B6A72, 0x4FC6D0)
+            case .darkRed: (0xA3201C, 0xFF8F88)
+            case .darkPurple: (0x7E2A97, 0xDD9BF0)
+            case .gold: (0x8A5200, 0xFFB74A)
+            case .gray: (0x5F6478, 0xB4B8CA)
+            case .darkGray: (0x474B5C, 0x9CA1B8)
+            case .blue: (0x3F4FD0, 0xA3AEFF)
+            case .green: (0x1F7F3E, 0x7BE59A)
+            case .aqua: (0x0A7285, 0x7CE3F0)
+            case .red: (0xC2312E, 0xFF9A94)
+            case .lightPurple: (0xB0309A, 0xFFA3EC)
+            case .yellow: (0x7A6000, 0xFFE07A)
+            case .white: (0x1A1C2B, 0xF1F2FA)
+            }
+        return Paint(dark ? night : light)
     }
 
     /// The factors of the spec page for people and the icon on the television.

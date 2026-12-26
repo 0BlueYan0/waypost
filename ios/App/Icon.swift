@@ -47,6 +47,18 @@ enum Icon: CaseIterable {
     case aim
     case download
     case mention
+    case star
+    case half
+    case gift
+    case fit
+    case zoomIn
+    case ask
+    case tick
+    case spot
+    case maybe
+    case box
+    case up
+    case eyeOff
 
     var path: String {
         switch self {
@@ -95,6 +107,18 @@ enum Icon: CaseIterable {
         case .aim: "M12 5a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM12 2v4M12 18v4M2 12h4M18 12h4"
         case .download: "M12 4v11M7 11l5 5 5-5M5 20h14"
         case .mention: "M16 12a4 4 0 1 0-1.200 2.900M16 8v5.500a2.500 2.500 0 0 0 5 0V12a9 9 0 1 0-3.500 7.100"
+        case .star: "M12 4l2.4 5 5.6 .7-4.1 3.8 1.100 5.500-5-2.800-5 2.800 1.100-5.500L4 9.700 9.600 9z"
+        case .half: "M12 3.500a8.500 8.500 0 1 0 0 17a8.500 8.500 0 0 0 0-17zM12 3.500v17M12 7h6.800M12 12h8.500M12 17h6.800"
+        case .gift: "M4 11h16v9H4zM3 7h18v4H3zM12 7v13M12 7C9.500 7 7.500 6 7.500 4.500S10 2.500 12 7c2-4.500 4.500-4 4.500-2.500S14.500 7 12 7z"
+        case .fit: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"
+        case .zoomIn: "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"
+        case .ask: "M9 9a3 3 0 1 1 4.500 2.600c-1 .600-1.500 1.200-1.500 2.400M12 18v.1"
+        case .tick: "M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM8 12.500l3 3 5.500-6"
+        case .spot: "M12 21s-7-6.200-7-11.500a7 7 0 0 1 14 0C19 14.800 12 21 12 21zM12 7a2.500 2.500 0 1 0 0 5a2.500 2.500 0 0 0 0-5z"
+        case .maybe: "M12 3.500a8.500 8.500 0 0 1 4.200 1.100M20 9a8.500 8.500 0 0 1 0 6M16.200 19.400a8.500 8.500 0 0 1-8.400 0M4 15a8.500 8.500 0 0 1 0-6M7.800 4.600A8.500 8.500 0 0 1 12 3.500"
+        case .box: "M12 3l8 4.500v9L12 21l-8-4.500v-9zM4 7.500l8 4.500 8-4.500M12 12v9"
+        case .up: "M6 15l6-6 6 6"
+        case .eyeOff: "M4 4l16 16M9.500 5.900A9.600 9.600 0 0 1 12 5.500C18 5.500 21.500 12 21.500 12a17 17 0 0 1-2.800 3.500M6.200 7.800C3.800 9.500 2.500 12 2.500 12S6 18.500 12 18.500c1.600 0 3-.400 4.200-1M10 10a3 3 0 0 0 4 4"
         }
     }
 }

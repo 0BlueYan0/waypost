@@ -1,0 +1,35 @@
+{
+  "book": "5f2c9a7be1d04c3380aa17d2c6e94b10",
+  "done": [
+    "7BD3C3E7B2C5A001",
+    "7BD3C3E7B2C5A002"
+  ],
+  "unclaimed": [
+    "7BD3C3E7B2C5A002"
+  ],
+  "open": [
+    "2BB3DB19D5EFC7E2",
+    "3BC0A50886A3222B"
+  ],
+  "half": [
+    {
+      "id": "54EC1C7FC1DA9107",
+      "percent": 34,
+      "tasks": [
+        1,
+        3,
+        0,
+        1,
+        0
+      ]
+    },
+    {
+      "id": "7BD3C3E7B2C5A005",
+      "percent": 50,
+      "tasks": [
+        1
+      ],
+      "locked": true
+    }
+  ]
+}

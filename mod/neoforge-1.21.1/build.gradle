@@ -9,6 +9,15 @@ base.archivesName = 'waypost-neoforge-1.21.1'
 
 repositories {
     mavenCentral()
+    // For the quests. Nothing of it ends up in the jar.
+    exclusiveContent {
+        forRepository { maven { url = 'https://maven.ftb.dev/releases' } }
+        filter { includeGroup 'dev.ftb.mods' }
+    }
+    exclusiveContent {
+        forRepository { maven { url = 'https://maven.architectury.dev' } }
+        filter { includeGroup 'dev.architectury' }
+    }
 }
 
 java {
@@ -45,6 +54,12 @@ dependencies {
             prefer '1.8.0'
         }
     }
+
+    // Optional at run time. The versions are those of the pack it was tried with.
+    compileOnly('dev.ftb.mods:ftb-quests-neoforge:2101.1.27') { transitive = false }
+    compileOnly('dev.ftb.mods:ftb-teams-neoforge:2101.1.10') { transitive = false }
+    compileOnly('dev.ftb.mods:ftb-library-neoforge:2101.1.32') { transitive = false }
+    compileOnly('dev.architectury:architectury-neoforge:13.0.8') { transitive = false }
 
     testImplementation 'org.slf4j:slf4j-simple:2.0.9'
     testImplementation platform('org.junit:junit-bom:6.1.3')

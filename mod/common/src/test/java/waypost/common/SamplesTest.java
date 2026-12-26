@@ -108,6 +108,50 @@ class SamplesTest {
         }
     }
 
+    /** Nobody could follow a sample whose parts name quests that are not there. */
+    @Test
+    void theQuestSamplesBelongTogether() throws IOException {
+        List<String> ids = new java.util.ArrayList<>();
+        List<JsonObject> quests = new java.util.ArrayList<>();
+        JsonObject book = sample("quests-response.json");
+        book.getAsJsonArray("chapters").forEach(chapter -> chapter.getAsJsonObject()
+                .getAsJsonArray("quests").forEach(quest -> {
+                    quests.add(quest.getAsJsonObject());
+                    ids.add(quest.getAsJsonObject().get("id").getAsString());
+                }));
+        assertEquals(ids.size(), Set.copyOf(ids).size());
+        for (JsonObject quest : quests) {
+            List<String> needs = strings(quest, "needs");
+            assertTrue(ids.containsAll(needs));
+            assertTrue(needs.containsAll(strings(quest, "lines")));
+        }
+        JsonObject state = sample("quest-state-response.json");
+        assertTrue(ids.containsAll(strings(state, "done")));
+        assertTrue(ids.containsAll(strings(state, "open")));
+        assertTrue(strings(state, "done").containsAll(strings(state, "unclaimed")));
+
+        java.util.Map<String, Integer> tasks = new java.util.HashMap<>();
+        sample("quest-chapter-response.json").getAsJsonArray("quests").forEach(element -> {
+            JsonObject quest = element.getAsJsonObject();
+            assertTrue(ids.contains(quest.get("id").getAsString()));
+            tasks.put(quest.get("id").getAsString(),
+                    quest.has("tasks") ? quest.getAsJsonArray("tasks").size() : 0);
+        });
+        state.getAsJsonArray("half").forEach(element -> {
+            JsonObject half = element.getAsJsonObject();
+            assertEquals(tasks.get(half.get("id").getAsString()),
+                    half.getAsJsonArray("tasks").size());
+        });
+    }
+
+    private static List<String> strings(JsonObject json, String name) {
+        List<String> values = new java.util.ArrayList<>();
+        if (json.has(name)) {
+            json.getAsJsonArray(name).forEach(value -> values.add(value.getAsString()));
+        }
+        return values;
+    }
+
     private static JsonObject sample(String name) throws IOException {
         return JsonParser.parseString(Files.readString(SAMPLES.resolve(name))).getAsJsonObject();
     }

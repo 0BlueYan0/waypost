@@ -15,6 +15,10 @@ public enum APIError: Error, Equatable, Sendable {
     case tooLong
     /// There is no web map, or the mod is too old to have one.
     case noMap
+    /// There are no quests, or the mod is too old to have any.
+    case noQuests
+    /// This chapter of quests is gone or hidden by now.
+    case noChapter
     /// The mod is too old for what was asked.
     case notSupported
     /// Not an address of Bark.
@@ -42,6 +46,8 @@ public enum APIError: Error, Equatable, Sendable {
         // A wrong address also gives 404, so only the server's own code means a missing player.
         case 404 where Self.code(in: body) == "unknown_player": self = .unknownPlayer
         case 404 where Self.code(in: body) == "no_map": self = .noMap
+        case 404 where Self.code(in: body) == "no_quests": self = .noQuests
+        case 404 where Self.code(in: body) == "no_chapter": self = .noChapter
         case 410: self = .codeExpired
         case 413: self = .tooLong
         case 429: self = .rateLimited(retryAfter: retryAfter)
@@ -221,6 +227,58 @@ public struct APIClient: Sendable, CustomStringConvertible, CustomDebugStringCon
 
     /// Where the web map is.
     public var mapAddress: URL { address("/map/") }
+
+    /// All quests, in `zh-Hant` or `en`. `nil` when they are still those `etag` names.
+    public func quests(language: String, etag: String?) async throws -> Tagged<QuestBook>? {
+        try await questAnswer(QuestBook.self, "quests", language, etag)
+    }
+
+    /// What the quests of a chapter of the book say.
+    public func questChapter(
+        _ id: String, language: String, etag: String?
+    ) async throws -> Tagged<QuestDetails>? {
+        // The id comes from the server, and must not lead to another path.
+        guard !id.isEmpty, id.utf8.allSatisfy(Self.isHex) else { throw APIError.badRequest }
+        return try await questAnswer(QuestDetails.self, "quests/chapter/" + id, language, etag)
+    }
+
+    public func questProgress(
+        language: String, etag: String?
+    ) async throws -> Tagged<QuestProgress>? {
+        try await questAnswer(QuestProgress.self, "quests/state", language, etag)
+    }
+
+    /// PNG files by name, for at most 64 names. Without those the server does not know.
+    public func questIcons(_ names: [String]) async throws -> [String: Data] {
+        struct Body: Decodable { let icons: [String: String] }
+        let request = try send("POST", "quests/icons", ["icons": names])
+        do {
+            return try decode(Body.self, from: await perform(request, expecting: 200))
+                .icons.compactMapValues { Data(base64Encoded: $0) }
+        } catch APIError.server(status: 404) {
+            throw APIError.noQuests
+        }
+    }
+
+    private static func isHex(_ byte: UInt8) -> Bool {
+        (48...57).contains(byte) || (65...70).contains(byte) || (97...102).contains(byte)
+    }
+
+    /// A 404 of an old mod has another code, and means the same here.
+    private func questAnswer<Value: Decodable & Sendable>(
+        _ type: Value.Type, _ name: String, _ language: String, _ etag: String?
+    ) async throws -> Tagged<Value>? {
+        var request = request("GET", name, query: [URLQueryItem(name: "lang", value: language)])
+        if let etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+        let response = try await exchange(request)
+        if response.status == 304 && etag != nil { return nil }
+        do {
+            let data = try check(response, expecting: 200)
+            return Tagged(value: try decode(type, from: data), etag: response.etag, data: data)
+        } catch APIError.server(status: 404) {
+            throw APIError.noQuests
+        }
+    }
 
     public func push() async throws -> PushStatus {
         do {

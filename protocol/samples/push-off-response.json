@@ -2,5 +2,13 @@
   "methods": [
     "bark"
   ],
+  "kinds": [
+    "msg",
+    "mention",
+    "follow",
+    "death",
+    "advancement",
+    "quest"
+  ],
   "state": "off"
 }

@@ -35,9 +35,12 @@ public final class PushStore {
 
     public record Settings(String device, UUID player, String url, String language, boolean msg,
             boolean mention, boolean follow, boolean death, boolean advancement,
-            List<PlayerRef> followed, boolean failed) {
+            boolean quest, List<PlayerRef> followed, boolean failed) {
         /** The only way of sending so far. */
         public static final String BARK = "bark";
+        /** The switches, as the protocol names them. */
+        public static final List<String> KINDS =
+                List.of("msg", "mention", "follow", "death", "advancement", "quest");
 
         public Settings {
             followed = List.copyOf(followed);
@@ -45,7 +48,7 @@ public final class PushStore {
 
         public Settings failed(boolean now) {
             return new Settings(device, player, url, language, msg, mention, follow, death,
-                    advancement, followed, now);
+                    advancement, quest, followed, now);
         }
 
         /** The settings as the protocol sends them, without the state. */
@@ -59,6 +62,7 @@ public final class PushStore {
             json.addProperty("follow", follow);
             json.addProperty("death", death);
             json.addProperty("advancement", advancement);
+            json.addProperty("quest", quest);
             JsonArray players = new JsonArray();
             for (PlayerRef player : followed) {
                 JsonObject entry = new JsonObject();
@@ -239,6 +243,8 @@ public final class PushStore {
                     json.get("follow").getAsBoolean(),
                     json.get("death").getAsBoolean(),
                     json.get("advancement").getAsBoolean(),
+                    // Files from before there were quests do not have it.
+                    json.has("quest") && json.get("quest").getAsBoolean(),
                     followed,
                     json.get("failed").getAsBoolean());
             read.put(settings.device(), settings);

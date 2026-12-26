@@ -21,7 +21,7 @@ class PushStoreTest {
 
     private static PushStore.Settings settings(String device, UUID player, String url) {
         return new PushStore.Settings(device, player, url, "en", true, false, true, false, true,
-                List.of(new PlayerRef(UUID.randomUUID(), "Sam")), false);
+                true, List.of(new PlayerRef(UUID.randomUUID(), "Sam")), false);
     }
 
     @Test
@@ -31,6 +31,17 @@ class PushStoreTest {
         PushStore.open(file).put(mine);
         PushStore.open(file).markFailed("a", mine.url());
         assertEquals(mine.failed(true), PushStore.open(file).get("a").orElseThrow());
+        assertTrue(PushStore.open(file).get("a").orElseThrow().quest());
+    }
+
+    @Test
+    void aFileFromBeforeQuestsIsRead() throws IOException {
+        Path file = dir.resolve("push.json");
+        PushStore.open(file).put(settings("a", ALEX, "https://bark.example/key001"));
+        String written = Files.readString(file);
+        assertTrue(written.contains("\"quest\":true"));
+        Files.writeString(file, written.replace(",\"quest\":true", ""));
+        assertFalse(PushStore.open(file).get("a").orElseThrow().quest());
     }
 
     @Test

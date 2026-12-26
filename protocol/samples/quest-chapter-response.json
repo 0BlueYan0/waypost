@@ -1,0 +1,164 @@
+{
+  "id": "100C477F4E63F20A",
+  "quests": [
+    {
+      "id": "7BD3C3E7B2C5A001",
+      "tasks": [
+        {
+          "type": "check",
+          "title": "看完說明",
+          "max": 1
+        }
+      ],
+      "rewards": [
+        {
+          "type": "xp",
+          "count": 50
+        }
+      ],
+      "text": [
+        {
+          "runs": [
+            {
+              "t": "歡迎！",
+              "c": "gold",
+              "b": true
+            },
+            {
+              "t": "這一章的東西都靠"
+            },
+            {
+              "t": "旋轉動力",
+              "c": "light_purple",
+              "i": true
+            },
+            {
+              "t": "運作。"
+            }
+          ]
+        },
+        {
+          "divider": true
+        },
+        {
+          "runs": [
+            {
+              "t": "第二頁"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "7BD3C3E7B2C5A002",
+      "tasks": [
+        {
+          "type": "item",
+          "title": "安山合金",
+          "icon": "fa809e700352670b7891701a266e9d20",
+          "max": 16
+        }
+      ],
+      "rewards": [
+        {
+          "type": "random",
+          "title": "Common Loot"
+        }
+      ]
+    },
+    {
+      "id": "2BB3DB19D5EFC7E2",
+      "optional": true,
+      "repeat": true,
+      "tasks": [
+        {
+          "type": "item",
+          "title": "離合器",
+          "icon": "c278be9e224723ac90087b41a7b39f53",
+          "max": 1
+        }
+      ],
+      "rewards": [
+        {
+          "type": "item",
+          "title": "拉桿",
+          "count": 1
+        },
+        {
+          "type": "item",
+          "title": "紅石粉",
+          "count": 12
+        }
+      ],
+      "text": [
+        {
+          "runs": [
+            {
+              "t": "離合器",
+              "c": "light_purple"
+            },
+            {
+              "t": "可以連接到我們的動力系統中。"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "54EC1C7FC1DA9107",
+      "tasks": [
+        {
+          "type": "item",
+          "title": "可調式鎖鏈傳動器",
+          "max": 2
+        },
+        {
+          "type": "kill",
+          "title": "Pillager",
+          "max": 12
+        },
+        {
+          "type": "go",
+          "title": "Village",
+          "max": 1
+        },
+        {
+          "type": "goal",
+          "title": "Stone Age",
+          "max": 1
+        },
+        {
+          "type": "other",
+          "max": 1000
+        }
+      ],
+      "rewards": [
+        {
+          "type": "levels",
+          "count": 5
+        },
+        {
+          "type": "choice"
+        },
+        {
+          "type": "other",
+          "title": "Command"
+        }
+      ]
+    },
+    {
+      "id": "7BD3C3E7B2C5A005",
+      "hidden": "text",
+      "tasks": [
+        {
+          "type": "item",
+          "max": 2
+        }
+      ]
+    },
+    {
+      "id": "7BD3C3E7B2C5A006",
+      "hidden": "all"
+    }
+  ]
+}

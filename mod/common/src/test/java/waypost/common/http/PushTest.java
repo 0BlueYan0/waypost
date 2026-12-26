@@ -126,6 +126,21 @@ class PushTest {
         assertEquals("{\"error\":\"bad_request\"}", put(token, wrong).body());
     }
 
+    /** Apps from before there were quests do not send the switch. */
+    @Test
+    void theSwitchForQuestsMayBeLeftOut() throws IOException {
+        String token = server.pair(ALEX);
+        JsonObject body = request("AbCdEf123456");
+        body.addProperty("quest", true);
+        assertEquals(204, put(token, body).status());
+        assertTrue(state(token).get("quest").getAsBoolean());
+        body.remove("quest");
+        assertEquals(204, put(token, body).status());
+        assertFalse(state(token).get("quest").getAsBoolean());
+        body.addProperty("quest", 7);
+        assertEquals(400, put(token, body).status());
+    }
+
     @Test
     void unknownMethodsAndLanguagesAreRefused() throws IOException {
         String token = server.pair(ALEX);
@@ -322,7 +337,7 @@ class PushTest {
             PushStore.Settings old = store.all().get(0);
             store.put(new PushStore.Settings(old.device(), old.player(), other, old.language(),
                     old.msg(), old.mention(), old.follow(), old.death(), old.advancement(),
-                    old.followed(), false));
+                    old.quest(), old.followed(), false));
             store.markFailed(old.device(), other);
         }
         putting.join(10_000);

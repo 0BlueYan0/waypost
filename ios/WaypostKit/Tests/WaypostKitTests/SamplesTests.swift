@@ -8,7 +8,7 @@ struct SamplesTests {
     /// Fails on a sample nobody checks, so a new protocol message cannot slip past the app.
     @Test func everySampleFileIsUnderstood() async throws {
         let names = try Samples.names()
-        #expect(names.count >= 33)
+        #expect(names.count >= 42)
         for name in names {
             switch name {
             case "stream.txt":
@@ -43,12 +43,57 @@ struct SamplesTests {
                 #expect(overview.players.map(\.player.name) == ["Alex", "Sam"])
                 #expect(overview.players.map(\.map) == ["world_aether_the_aether", "world"])
                 #expect(overview.players.first.map { [$0.x, $0.y, $0.z] } == [-0.5, 80, -8.5])
+            case "quests-response.json":
+                let book = try #require(
+                    await answering(name).quests(language: "zh-Hant", etag: nil)).value
+                #expect(book.groups.map(\.title) == ["科技", nil])
+                #expect(book.chapters.map(\.title) == ["歡迎", "動力機械", nil])
+                #expect(book.chapters.map(\.group) == [nil, "2B51AC12041E3F89", "02FE661031A105D8"])
+                #expect(book.chapters[1].quests.map(\.shape) == [.gear, .gear, .gear, .hexagon, .none, .rsquare])
+                #expect(book.chapters[1].quests.map(\.lines.count) == [0, 1, 1, 0, 1, 1])
+                #expect(book.chapters[1].quests[4].title == nil)
+                #expect(book.chapters[1].quests[4].needs.count == 2)
+                #expect(book.chapters[1].quests.map(\.enough) == [nil, nil, nil, nil, 1, nil])
+                #expect(book.chapters[2].links.map(\.quest) == ["2BB3DB19D5EFC7E2"])
+            case "quest-chapter-response.json":
+                let quests = try #require(
+                    await answering(name).questChapter(
+                        "100C477F4E63F20A", language: "zh-Hant", etag: nil)).value.quests
+                #expect(quests[0].text.count == 3)
+                #expect(quests[0].text[1] == .divider)
+                guard case .runs(let runs) = quests[0].text[0] else { throw APIError.badRequest }
+                #expect(runs.map(\.color) == [.gold, nil, .lightPurple, nil])
+                #expect(runs.map(\.isBold) == [true, false, false, false])
+                #expect(quests[2].repeats && quests[2].isOptional)
+                #expect(quests[2].rewards.map(\.count) == [1, 12])
+                #expect(quests[3].tasks.map(\.type) == [.item, .kill, .go, .goal, .other])
+                #expect(quests[3].rewards.map(\.type) == [.levels, .choice, .other])
+                #expect(quests.map(\.hidden) == [nil, nil, nil, nil, .text, .all])
+            case "quest-state-response.json":
+                let state = try #require(
+                    await answering(name).questProgress(language: "zh-Hant", etag: nil)).value
+                #expect(state.done.count == 2)
+                #expect(state.unclaimed.isSubset(of: state.done))
+                #expect(state.open.count == 2)
+                #expect(state.half.map(\.isLocked) == [false, true])
+                #expect(state.half[0].tasks == [1, 3, 0, 1, 0])
+            case "quest-icons-request.json":
+                let transport = FakeTransport(200, Data(#"{"icons":{}}"#.utf8))
+                struct Names: Decodable { let icons: [String] }
+                let names = try JSONDecoder().decode(Names.self, from: Samples.data(name)).icons
+                _ = try await APIClient(baseURL: base, token: "t", transport: transport)
+                    .questIcons(names)
+                try checkBody(transport, name)
+            case "quest-icons-response.json":
+                let icons = try await answering(name).questIcons(["a"])
+                #expect(icons.values.map { $0.prefix(4) } == [Data([0x89, 0x50, 0x4E, 0x47])])
             case "map-session-response.json":
                 let session = try await answering(name).mapSession()
                 #expect(session.cookie == "q83vEjRWeJCrze8SNFZ4kKvN7xI0VniQq83vEjRWeJA")
                 #expect(session.maxAge == 3600)
             case "push-off-response.json":
                 let status = try await answering(name).push()
+                #expect(status.knowsQuests)
                 #expect(status.methods == ["bark"])
                 #expect(status.state == .off)
                 #expect(status.url == nil)
@@ -109,7 +154,8 @@ struct SamplesTests {
             Player.self,
             from: Data(#"{"uuid":"b3a7d0c4-1e62-4f7f-8a35-90c1d2e3f405","name":"Sam"}"#.utf8))
         return PushSettings(
-            msg: true, mention: true, follow: true, death: false, advancement: false, followed: [sam])
+            msg: true, mention: true, follow: true, death: false, advancement: false, quest: true,
+            followed: [sam])
     }
 
     private func checkBody(_ transport: FakeTransport, _ name: String) throws {
@@ -137,6 +183,8 @@ struct SamplesTests {
             "error-rate-limited.json": (429, .rateLimited(retryAfter: nil)),
             "error-bad-url.json": (400, .badURL),
             "error-no-map.json": (404, .noMap),
+            "error-no-quests.json": (404, .noQuests),
+            "error-no-chapter.json": (404, .noChapter),
             "error-push-failed.json": (502, .pushFailed),
         ]
         let (status, expected) = try #require(cases[name], "no expectation for \(name)")

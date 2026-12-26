@@ -52,7 +52,7 @@ class PushRulesTest {
         phones.settings(alex, new PushStore.Settings(alex, SAM.uuid(),
                 "https://bark.example/key001", "zh-Hant", kind.equals("msg"),
                 kind.equals("mention"), kind.equals("follow"), kind.equals("death"),
-                kind.equals("advancement"), followed, false));
+                kind.equals("advancement"), kind.equals("quest"), followed, false));
     }
 
     private static List<Event> oneOfEach() {
@@ -61,15 +61,16 @@ class PushRulesTest {
                 event(EventType.CHAT, ALEX, null, "hi sam"),
                 event(EventType.JOIN, ALEX, null, null),
                 event(EventType.DEATH, ALEX, null, "Alex died"),
-                event(EventType.ADVANCEMENT, ALEX, null, "Stone Age"));
+                event(EventType.ADVANCEMENT, ALEX, null, "Stone Age"),
+                event(EventType.QUEST, ALEX, null, "First Machine"));
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"msg", "mention", "follow", "death", "advancement", "none"})
+    @ValueSource(strings = {"msg", "mention", "follow", "death", "advancement", "quest", "none"})
     void eachSwitchSendsItsOwnKindOnly(String kind) {
         only(kind, List.of(ALEX));
         List<Event> events = oneOfEach();
-        List<String> kinds = List.of("msg", "mention", "follow", "death", "advancement");
+        List<String> kinds = List.of("msg", "mention", "follow", "death", "advancement", "quest");
         for (int i = 0; i < events.size(); i++) {
             assertEquals(kind.equals(kinds.get(i)) ? 1 : 0, rules().apply(events.get(i)).size(),
                     events.get(i).type().wireName());
@@ -78,7 +79,7 @@ class PushRulesTest {
 
     private PushStore.Settings everything(String device, PlayerRef owner, String key) {
         return new PushStore.Settings(device, owner.uuid(), "https://bark.example/" + key,
-                "zh-Hant", true, true, true, true, true, List.of(ALEX), false);
+                "zh-Hant", true, true, true, true, true, true, List.of(ALEX), false);
     }
 
     @Test
@@ -96,12 +97,13 @@ class PushRulesTest {
         assertEquals("Alex", all.get(3).title());
         assertEquals("died", all.get(3).body());
         assertEquals("達成成就：Stone Age", all.get(4).body());
+        assertEquals("完成任務：First Machine", all.get(5).body());
     }
 
     @Test
     void englishPhonesGetEnglish() {
         phones.settings(alex, new PushStore.Settings(alex, SAM.uuid(),
-                "https://bark.example/key001", "en", true, true, true, true, true,
+                "https://bark.example/key001", "en", true, true, true, true, true, true,
                 List.of(ALEX), false));
         PushRules rules = rules();
         assertEquals("joined",
@@ -114,12 +116,14 @@ class PushRulesTest {
                 "advancements.story.mine_stone.title", null, null);
         assertEquals("earned Stone Age",
                 rules.apply(advancement).get(0).notification().body());
+        assertEquals("finished First Machine", rules.apply(
+                event(EventType.QUEST, ALEX, null, "First Machine")).get(0).notification().body());
     }
 
     private String deathOf(PlayerRef who, String language, String key, List<String> args,
             String english) {
         phones.settings(alex, new PushStore.Settings(alex, SAM.uuid(),
-                "https://bark.example/key001", language, false, false, false, true, false,
+                "https://bark.example/key001", language, false, false, false, true, false, false,
                 List.of(), false));
         return rules().apply(new Event(1, 1, EventType.DEATH, who, null, english, key, args, null))
                 .get(0).notification().body();
@@ -229,7 +233,7 @@ class PushRulesTest {
     @Test
     void theSameJoinIsToldOnceInFiveMinutes() {
         phones.settings(alex, new PushStore.Settings(alex, SAM.uuid(),
-                "https://bark.example/key001", "en", false, false, true, false, false,
+                "https://bark.example/key001", "en", false, false, true, false, false, false,
                 List.of(ALEX, KIM), false));
         PushRules rules = rules();
         Event alexJoins = event(EventType.JOIN, ALEX, null, null);
