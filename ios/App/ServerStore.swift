@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 import WaypostKit
@@ -55,6 +56,12 @@ final class ServerStore {
     /// The server limits failed pairings for everyone, so the wait is for one address.
     private var pairWait: (address: String, until: Date)?
     private let now: () -> Date
+    /// Those the Keychain did not take, for as long as the app runs.
+    private var unkept: [Revocation] = []
+    private var revoking: Set<UUID> = []
+    /// A server that is gone for good must not be asked forever, nor the list grow without end.
+    static let revocationLimit = 20
+    static let revocationLifetime: TimeInterval = 90 * 24 * 3600
 
     private let directory: URL
     private let tokens: any TokenStore
@@ -92,6 +99,7 @@ final class ServerStore {
     func setActive(_ active: Bool) {
         self.active = active
         if active { model?.start() } else { model?.stop() }
+        if active { retryRevocations() }
     }
 
     func select(_ id: UUID) {
@@ -153,27 +161,29 @@ final class ServerStore {
                     name: known.name, from: known.address.host ?? "", to: base.host ?? ""))
         }
         // The server has already made the token, so one that is not kept is given back.
-        let paired = APIClient(baseURL: base, token: result.token, transport: makeTransport { _ in })
         if Task.isCancelled || pairing?.id != asked {
-            // The screen was closed or another link arrived. A task of its own, because a
-            // cancelled one cannot send.
-            await Task { try? await paired.unpair() }.value
+            // The screen was closed or another link arrived.
+            await revoke(keep(result.token, of: result.server.id, at: base))
             throw CancellationError()
         }
         guard confirmed else {
-            // Closing the form cancels this task, so the request gets one of its own.
             pairing = nil
-            await Task { try? await paired.unpair() }.value
+            await revoke(keep(result.token, of: result.server.id, at: base))
             return
         }
         let server = SavedServer(
             id: result.server.id, name: result.server.name, address: base, player: result.player)
         let replaced = servers.first { $0.id == server.id }.flatMap { old in
-            tokens.token(for: old.id).map { token in
-                APIClient(baseURL: old.address, token: token, transport: makeTransport { _ in })
-            }
+            tokens.token(for: old.id).map { keep($0, of: old.id, at: old.address) }
         }
-        try tokens.set(result.token, for: server.id)
+        do {
+            try tokens.set(result.token, for: server.id)
+        } catch {
+            // The old one stays in use.
+            if let replaced { forget(replaced.id) }
+            await revoke(keep(result.token, of: server.id, at: base))
+            throw error
+        }
         leaveDemo()
 
         // The old model must not write its events back after the cache is deleted.
@@ -195,7 +205,73 @@ final class ServerStore {
         save()
         pairing = nil
         // Only now that the new one is kept, and not waited for: the old server may be gone.
-        if let replaced { Task { try? await replaced.unpair() } }
+        // Others of this server may have waited for its new address.
+        retryRevocations()
+    }
+
+    // MARK: Tokens to be forgotten
+
+    /// Until the server has forgotten a token, it goes on sending notifications for it. So the
+    /// token is kept, apart from those in use, and tried again whenever the app comes to the front.
+    private func keep(_ token: String, of server: UUID, at address: URL) -> Revocation {
+        let new = Revocation(
+            id: UUID(), server: server, token: token, address: address, since: now())
+        for old in revocations.dropLast(Self.revocationLimit - 1) { forget(old.id) }
+        do { try tokens.keep(new) } catch { unkept.append(new) }
+        return new
+    }
+
+    /// Oldest first.
+    private var revocations: [Revocation] {
+        (tokens.revocations() + unkept).sorted { $0.since < $1.since }
+    }
+
+    private func forget(_ id: UUID) {
+        tokens.forget(id)
+        unkept.removeAll { $0.id == id }
+    }
+
+    private func retryRevocations() {
+        let all = revocations
+        guard !all.isEmpty else { return }
+        // The app may have been stopped after a token was kept and before it was out of use.
+        let used = Set(servers.compactMap { tokens.token(for: $0.id) })
+        for revocation in all {
+            if used.contains(revocation.token)
+                || now().timeIntervalSince(revocation.since) > Self.revocationLifetime
+            {
+                forget(revocation.id)
+            } else {
+                Task { await revoke(revocation) }
+            }
+        }
+    }
+
+    private func revoke(_ revocation: Revocation) async {
+        guard revoking.insert(revocation.id).inserted else { return }
+        defer { revoking.remove(revocation.id) }
+        let client = APIClient(
+            baseURL: revocation.address, token: revocation.token, transport: makeTransport { _ in })
+        // A task of its own, because a cancelled one cannot send.
+        let forgotten = await Task { () -> Bool in
+            let unknown: Bool
+            do {
+                try await client.unpair()
+                return true
+            } catch {
+                unknown = error as? APIError == .unauthorized
+            }
+            // The server may have moved, and what answers at the old address be another one. The
+            // new address only gets the hash: the token would let it act as this player.
+            guard let server = servers.first(where: { $0.id == revocation.server }),
+                Self.key(server.address) != Self.key(revocation.address),
+                let current = self.client(for: server)
+            else { return unknown }
+            let hash = SHA256.hash(data: Data(revocation.token.utf8))
+            return (try? await current.revoke(
+                tokenHash: hash.map { String(format: "%02x", $0) }.joined())) != nil
+        }.value
+        if forgotten { forget(revocation.id) }
     }
 
     var isDemo: Bool { demo != nil }
@@ -267,7 +343,8 @@ final class ServerStore {
 
     func remove(_ id: UUID) async {
         guard let server = servers.first(where: { $0.id == id }) else { return }
-        let token = tokens.token(for: id)
+        // Before anything else is gone: the app can be stopped at any time.
+        let revocation = tokens.token(for: id).map { keep($0, of: id, at: server.address) }
         if model?.server.id == id {
             model?.discard()
             model = nil
@@ -278,12 +355,15 @@ final class ServerStore {
         outboxes[id] = nil
         tokens.remove(for: id)
         deleteCache(id)
+        UserDefaults.standard.removeObject(forKey: Self.lastMapKey(id))
         if model == nil, let next = servers.first { show(next) }
         save()
-        // Best effort: the server may be gone, which must not keep it in the list.
-        let client = APIClient(baseURL: server.address, token: token, transport: makeTransport { _ in })
-        try? await client.unpair()
+        // The server may be gone, which must not keep it in the list.
+        if let revocation { await revoke(revocation) }
     }
+
+    /// Where the map looked at last is remembered.
+    static func lastMapKey(_ server: UUID) -> String { "map.last.\(server.uuidString.lowercased())" }
 
     /// Whole seconds until pairing with `address` can work again.
     func pairSecondsLeft(for address: URL) -> Int {
@@ -356,7 +436,7 @@ final class ServerStore {
         model.onReconnect = { [weak self] in self?.onReconnect?() }
         self.model = model
         // Without a token there is nothing to ask, and the screen asks for pairing.
-        let notice = notices[server.id] ?? client(for: server).map { NoticeModel(client: $0) }
+        let notice = notices[server.id] ?? client(for: server).map { NoticeModel(client: $0, now: now) }
         notices[server.id] = notice
         self.notice = notice
         if active { model.start() }

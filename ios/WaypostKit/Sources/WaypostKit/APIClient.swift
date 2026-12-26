@@ -252,6 +252,11 @@ public struct APIClient: Sendable, CustomStringConvertible, CustomDebugStringCon
         _ = try await perform(request("DELETE", "device"), expecting: 204)
     }
 
+    /// Revokes another token of this server by its SHA-256 in lowercase hex.
+    public func revoke(tokenHash: String) async throws {
+        _ = try await perform(post("device/revoke", ["tokenHash": tokenHash]), expecting: 204)
+    }
+
     /// A 404 of an old mod has another code, and means the same here.
     private func mapAnswer<Value: Decodable>(
         _ type: Value.Type, _ request: URLRequest

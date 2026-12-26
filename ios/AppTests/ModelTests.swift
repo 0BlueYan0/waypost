@@ -1871,6 +1871,15 @@ final class ServerStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: cache.path))
     }
 
+    func testRemovingForgetsWhichMapWasLookedAt() async throws {
+        let key = "map.last.\(Fixtures.serverID)"
+        let store = store()
+        try await pair(store, token: "one")
+        UserDefaults.standard.set("world", forKey: key)
+        await store.remove(id)
+        XCTAssertNil(UserDefaults.standard.string(forKey: key))
+    }
+
     func testPairingClosesThePairingForm() async throws {
         let store = store()
         store.pairing = PairPrefill()
@@ -2322,6 +2331,260 @@ final class ServerStoreTests: XCTestCase {
         server.reply("DELETE", "device", 500)
         try await pair(store, token: "two")
         XCTAssertEqual(tokens.token(for: id), "two")
+    }
+
+    // MARK: Tokens a server has not forgotten yet
+
+    /// Removed while out of reach, so the server still has the token.
+    private func removedOffline() async throws {
+        let store = store()
+        try await pair(store, token: "one")
+        server.goOffline()
+        await store.remove(id)
+        XCTAssertEqual(revoked, ["a.example Bearer one"])
+        server.goOnline()
+    }
+
+    /// Long enough for a request that should not be sent.
+    private func settle() async throws { try await Task.sleep(for: .milliseconds(100)) }
+
+    func testATokenIsRevokedLaterEvenAfterTheAppWasClosed() async throws {
+        try await removedOffline()
+        XCTAssertEqual(tokens.revocations().map(\.token), ["one"])
+        let store = store()
+        XCTAssertEqual(revoked.count, 1)
+        store.setActive(true)
+        await waitFor("the second try") { tokens.revocations().isEmpty }
+        XCTAssertEqual(revoked, Array(repeating: "a.example Bearer one", count: 2))
+        store.setActive(false)
+        store.setActive(true)
+        try await settle()
+        XCTAssertEqual(revoked.count, 2, "it is done")
+    }
+
+    func testOnlyAServerThatHasForgottenTheTokenEndsTheTries() async throws {
+        for (status, done) in [(204, true), (401, true), (200, false), (403, false), (404, false), (500, false)] {
+            let store = store()
+            server.reply("DELETE", "device", status)
+            try await pair(store, token: "one")
+            await store.remove(id)
+            XCTAssertEqual(tokens.revocations().isEmpty, done, "\(status)")
+            for left in tokens.revocations() { tokens.forget(left.id) }
+        }
+    }
+
+    func testTheTokenOfAnotherPairingIsNotRevoked() async throws {
+        try await removedOffline()
+        let store = store()
+        try await pair(store, token: "two")
+        store.setActive(true)
+        defer { store.setActive(false) }
+        await waitFor("the old token") { tokens.revocations().isEmpty }
+        XCTAssertEqual(revoked, Array(repeating: "a.example Bearer one", count: 2))
+        XCTAssertEqual(tokens.token(for: id), "two")
+    }
+
+    func testAReplacedTokenIsTriedAgainToo() async throws {
+        let store = store()
+        try await pair(store, token: "one")
+        server.reply("DELETE", "device", 500)
+        try await pair(store, token: "two")
+        await waitFor("the first try") { revoked.count == 1 }
+        XCTAssertEqual(tokens.revocations().map(\.token), ["one"])
+        try await settle()
+        server.reply("DELETE", "device", 204)
+        store.setActive(true)
+        defer { store.setActive(false) }
+        await waitFor("the second try") { tokens.revocations().isEmpty }
+        XCTAssertEqual(revoked, Array(repeating: "a.example Bearer one", count: 2))
+    }
+
+    /// The app can be stopped after the token was kept and before the server left the list.
+    func testATokenInUseIsNeverRevoked() async throws {
+        let store = store()
+        try await pair(store, token: "one")
+        tokens.keep(
+            Revocation(id: UUID(), server: id, token: "one", address: Fixtures.base, since: clock.now))
+        store.setActive(true)
+        defer { store.setActive(false) }
+        try await settle()
+        XCTAssertEqual(revoked, [])
+        XCTAssertEqual(tokens.revocations().count, 0)
+    }
+
+    func testATryStillRunningIsNotSentTwice() async throws {
+        try await removedOffline()
+        let store = store()
+        server.hold("DELETE")
+        store.setActive(true)
+        defer { store.setActive(false) }
+        await waitFor("the second try") { revoked.count == 2 }
+        store.setActive(true)
+        try await settle()
+        XCTAssertEqual(revoked.count, 2)
+        server.release()
+        await waitFor("the answer") { tokens.revocations().isEmpty }
+    }
+
+    func testAServerThatIsGoneIsGivenUpAfterNinetyDays() async throws {
+        try await removedOffline()
+        server.goOffline()
+        let store = store()
+        defer { store.setActive(false) }
+        clock.advance(90 * 24 * 3600)
+        store.setActive(true)
+        await waitFor("the last try") { revoked.count == 2 }
+        try await settle()
+        XCTAssertEqual(tokens.revocations().count, 1)
+        clock.advance(1)
+        store.setActive(true)
+        try await settle()
+        XCTAssertEqual(revoked.count, 2)
+        XCTAssertEqual(tokens.revocations().count, 0)
+    }
+
+    func testOnlyTheNewestTwentyAreKept() async throws {
+        let store = store()
+        server.reply("DELETE", "device", 500)
+        for number in 1...22 {
+            try await pair(store, token: "t\(number)")
+            await store.remove(id)
+            clock.advance(1)
+        }
+        XCTAssertEqual(
+            tokens.revocations().sorted { $0.since < $1.since }.map(\.token), (3...22).map { "t\($0)" })
+    }
+
+    // MARK: A server that has moved
+
+    /// The SHA-256 of "one".
+    private let hashOfOne = "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed"
+
+    /// What each host was asked to revoke by its hash, with which token.
+    private var revokedByHash: [String] {
+        server.requests("POST", "revoke").map { request in
+            let body = request.httpBody.flatMap {
+                try? JSONSerialization.jsonObject(with: $0) as? [String: String]
+            }
+            return "\(request.url?.host ?? "") "
+                + "\(request.value(forHTTPHeaderField: "Authorization") ?? "") \(body?["tokenHash"] ?? "")"
+        }
+    }
+
+    private func pairElsewhere(_ store: ServerStore, token: String) async throws {
+        let request = Task { try await pair(store, token: token, base: elsewhere) }
+        await waitFor("question") { store.addressSwitch != nil }
+        store.answerSwitch(true)
+        try await request.value
+    }
+
+    /// 401 because the old address can be another server by now.
+    func testTheNewAddressForgetsTheOldTokenByItsHash() async throws {
+        for status in [500, 401] {
+            server.reply("DELETE", "device", status, host: "a.example")
+            server.reply("POST", "revoke", 204, host: "b.example")
+            let store = store()
+            try await pair(store, token: "one")
+            try await pairElsewhere(store, token: "two")
+            await waitFor("the new address") { tokens.revocations().isEmpty }
+            XCTAssertEqual(revokedByHash.last, "b.example Bearer two \(hashOfOne)")
+            XCTAssertEqual(tokens.token(for: id), "two")
+            // The token itself goes to the old address only.
+            XCTAssertFalse(revoked.contains("b.example Bearer one"))
+            await store.remove(id)
+            for left in tokens.revocations() { tokens.forget(left.id) }
+        }
+    }
+
+    func testANewAddressThatDoesNotAnswerIsAskedAgain() async throws {
+        server.reply("DELETE", "device", 401, host: "a.example")
+        server.reply("POST", "revoke", 404, #"{"error":"not_found"}"#)
+        let store = store()
+        try await pair(store, token: "one")
+        try await pairElsewhere(store, token: "two")
+        await waitFor("the first try") { revokedByHash.count == 1 }
+        try await settle()
+        XCTAssertEqual(tokens.revocations().map(\.token), ["one"], "a 401 of the old address is not enough")
+        server.reply("POST", "revoke", 204)
+        store.setActive(true)
+        defer { store.setActive(false) }
+        await waitFor("the second try") { tokens.revocations().isEmpty }
+        XCTAssertEqual(revokedByHash.count, 2)
+    }
+
+    func testAServerRemovedOfflineAndPairedAtItsNewAddressForgetsToo() async throws {
+        try await removedOffline()
+        server.reply("DELETE", "device", 500, host: "a.example")
+        server.reply("POST", "revoke", 204)
+        try await pair(store(), token: "two", base: elsewhere)
+        await waitFor("the new address") { tokens.revocations().isEmpty }
+        XCTAssertEqual(revokedByHash, ["b.example Bearer two \(hashOfOne)"])
+    }
+
+    func testAnotherServerIsNotAsked() async throws {
+        try await removedOffline()
+        server.reply("DELETE", "device", 500, host: "a.example")
+        server.reply("POST", "pair", 200, Fixtures.pairResponse(token: "other", server: otherID))
+        try await store().pair(base: elsewhere, code: "ABCD2345", deviceName: "Test phone")
+        await waitFor("the old address") { revoked.count == 2 }
+        try await settle()
+        XCTAssertEqual(revokedByHash, [])
+        XCTAssertEqual(tokens.revocations().count, 1)
+    }
+
+    /// Takes no new token.
+    private struct LockedTokenStore: TokenStore {
+        let base: MemoryTokenStore
+        func token(for server: UUID) -> String? { base.token(for: server) }
+        func set(_ token: String, for server: UUID) throws { throw KeychainError(status: -25308) }
+        func remove(for server: UUID) { base.remove(for: server) }
+        func revocations() -> [Revocation] { base.revocations() }
+        func keep(_ revocation: Revocation) { base.keep(revocation) }
+        func forget(_ revocation: UUID) { base.forget(revocation) }
+    }
+
+    func testANewTokenThatCannotBeStoredIsGivenBackAndTheOldOneStays() async throws {
+        try await pair(store(), token: "one")
+        let locked = ServerStore(
+            directory: folder, tokens: LockedTokenStore(base: tokens), makeTransport: server.transport,
+            now: { [clock] in clock.now })
+        do {
+            try await pair(locked, token: "two")
+            XCTFail("paired without a token")
+        } catch is KeychainError {}
+        XCTAssertEqual(revoked, ["a.example Bearer two"])
+        XCTAssertEqual(tokens.token(for: id), "one")
+        XCTAssertEqual(tokens.revocations().count, 0)
+        XCTAssertEqual(locked.servers.count, 1)
+    }
+
+    /// Everything but the tokens in use is refused.
+    private struct FullTokenStore: TokenStore {
+        let base: MemoryTokenStore
+        func token(for server: UUID) -> String? { base.token(for: server) }
+        func set(_ token: String, for server: UUID) { base.set(token, for: server) }
+        func remove(for server: UUID) { base.remove(for: server) }
+        func revocations() -> [Revocation] { [] }
+        func keep(_ revocation: Revocation) throws { throw KeychainError(status: -34018) }
+        func forget(_ revocation: UUID) {}
+    }
+
+    func testWithoutRoomInTheKeychainItIsTriedWhileTheAppRuns() async throws {
+        let store = ServerStore(
+            directory: folder, tokens: FullTokenStore(base: tokens), makeTransport: server.transport,
+            now: { [clock] in clock.now })
+        try await pair(store, token: "one")
+        server.goOffline()
+        await store.remove(id)
+        XCTAssertTrue(store.servers.isEmpty)
+        server.goOnline()
+        store.setActive(true)
+        defer { store.setActive(false) }
+        await waitFor("the second try") { revoked.count == 2 }
+        try await settle()
+        store.setActive(true)
+        try await settle()
+        XCTAssertEqual(revoked.count, 2)
     }
 
     func testAFailedPairingRevokesNothing() async throws {

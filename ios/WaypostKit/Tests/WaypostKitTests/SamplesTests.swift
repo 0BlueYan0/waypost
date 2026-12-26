@@ -28,6 +28,12 @@ struct SamplesTests {
                 try await APIClient(baseURL: base, token: "t", transport: transport)
                     .sendMsg(to: "Sam", "5 分鐘後到")
                 try checkBody(transport, name)
+            case "device-revoke-request.json":
+                let transport = FakeTransport(204)
+                try await APIClient(baseURL: base, token: "t", transport: transport).revoke(
+                    tokenHash: "53c90ed83c02ae89d5aa748975ed3b64af5e67792f82a5a9792659be215a5255")
+                try checkBody(transport, name)
+                #expect(transport.requests.first?.url?.path == "/api/v1/device/revoke")
             case "pair-response.json":
                 try await checkPairResponse()
             case "map-response.json":

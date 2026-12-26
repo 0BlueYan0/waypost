@@ -24,6 +24,7 @@ Everything is JSON in UTF-8 over HTTPS. Paths start with `/api/v1`, except the p
 | `POST /api/v1/chat` | `chat-request` | `202` |
 | `POST /api/v1/msg` | `msg-request`, `to` is a player name | `202` |
 | `DELETE /api/v1/device` | | `204`, the token stops working |
+| `POST /api/v1/device/revoke` | `device-revoke-request` | `204`, also when no device has that token |
 
 - `before` returns events with a `seq` lower than the given one. Without it, the response starts at the newest event and includes it.
 - `limit` defaults to 50. A value outside 1 to 200 is a `bad_request`.
@@ -33,6 +34,8 @@ Everything is JSON in UTF-8 over HTTPS. Paths start with `/api/v1`, except the p
 - A player whose name has since been taken by another player gets a `bad_request` for `chat` and `msg` until they join the game again. Their other requests work as usual.
 
 `server.id` is a UUID the server creates on its first start and then keeps, so apps can recognize a server after its name or address changes. `server.name` is for display. `online` lists the players in the game right now, not people using the app.
+
+A device keeps its token, and its notifications, until it is revoked. Apps therefore send `DELETE /api/v1/device` for a token they replace or drop, and try again later if that fails. When the address of the server has changed since, they can revoke the old token with the new one: `device/revoke` takes the SHA-256 of the old token in lowercase hex. The token itself must not be sent there, because the new address could be another machine that only claims the same `server.id`.
 
 The QR code contains `waypost://pair?u=<public address>&c=<code>`, with the address percent-encoded. A code has 8 characters from `23456789ABCDEFGHJKMNPQRSTUVWXYZ`, works once and expires after 5 minutes. Case, spaces and hyphens in a typed code are ignored.
 
@@ -87,7 +90,7 @@ A `404` with `no_map`, or with `not_found` from a mod that is too old, means tha
 
 ## Notifications
 
-The settings belong to one device. `methods` are the ways this server can send, and apps ignore those they do not know. `method` is the one in use. Only `bark` exists so far, with the address the Bark app shows as `url`: `https://`, a host and the key. The mod does not connect to private addresses.
+The settings belong to one device. `methods` are the ways this server can send, and apps ignore those they do not know. `method` is the one in use. Only `bark` exists so far, with the address of the phone at Bark as `url`: `https://`, a host and the key. Whatever follows the key is cut off. What the Bark app copies can be a whole `curl` command, so apps take the address out of it. In the example with JSON the path is `/push`, and the key is the `device_key`. The mod does not connect to private addresses.
 
 `state` is `off`, `on`, or `failed` when Bark no longer knows the key. The settings are kept then, and nothing is sent until a `PUT` brings a `url`, which may be the same one.
 
@@ -142,6 +145,7 @@ The body is `{"error": "<code>"}`.
 | 429 | `rate_limited` | Too many requests, or 64 streams are already open |
 | 500 | `internal` | The server failed. Its log says why |
 | 502 | `push_failed` | The notification service refused the test or could not be reached |
+| 503 | | Too many requests for the map, from `GET /api/v1/map` without a body. Ask again later |
 
 Lengths are counted in UTF-16 code units, like Minecraft does: `length()` in Java and Kotlin, `utf16.count` in Swift.
 

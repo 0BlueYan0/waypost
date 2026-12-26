@@ -17,7 +17,9 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -244,6 +246,19 @@ class PushTest {
         assertEquals("failed", state(token).get("state").getAsString());
         assertEquals(204, put(token, request("AbCdEf123456")).status());
         assertEquals("on", state(token).get("state").getAsString());
+    }
+
+    @Test
+    void anOldPhoneRevokedByItsHashIsSentNothing() throws Exception {
+        String old = server.pair(ALEX);
+        put(old, request("AbCdEf123456"));
+        String now = server.pair(ALEX);
+        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(old.getBytes(StandardCharsets.UTF_8)));
+        assertTrue(Files.readString(dir.resolve("push.json")).contains("AbCdEf123456"));
+        assertEquals(204, server.post("/api/v1/device/revoke", now,
+                "{\"tokenHash\":\"" + hash + "\"}").status());
+        assertFalse(Files.readString(dir.resolve("push.json")).contains("AbCdEf123456"));
     }
 
     @Test

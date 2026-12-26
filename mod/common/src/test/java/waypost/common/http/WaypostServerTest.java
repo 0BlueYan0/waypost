@@ -26,11 +26,13 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
@@ -292,13 +294,56 @@ class WaypostServerTest {
         }
     }
 
+    @Test
+    void anOldTokenIsRevokedByItsHash() throws Exception {
+        try (Fixture f = fixture()) {
+            String old = f.pair(ALEX);
+            String now = f.pair(ALEX);
+            // The phone may have changed to another player.
+            String other = f.pair(SAM);
+            for (String token : List.of(old, other)) {
+                String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                        .digest(token.getBytes(StandardCharsets.UTF_8)));
+                byte[] body = ("{\"tokenHash\":\"" + hash + "\"}").getBytes(StandardCharsets.UTF_8);
+                assertEquals(200, f.get("/api/v1/status", token).status());
+                // Again, as the first answer can be lost.
+                for (int i = 0; i < 2; i++) {
+                    assertEquals(204, request(f.port, "POST", "/api/v1/device/revoke",
+                            auth(now), body).status());
+                    assertError(401, "unauthorized", f.get("/api/v1/status", token));
+                }
+            }
+            assertEquals(200, f.get("/api/v1/status", now).status());
+        }
+    }
+
+    @Test
+    void onlyAHashRevokes() throws Exception {
+        try (Fixture f = fixture()) {
+            String old = f.pair(ALEX);
+            String now = f.pair(ALEX);
+            for (String wrong : List.of("{}", "{\"tokenHash\":\"" + old + "\"}",
+                    "{\"tokenHash\":\"\"}", "{\"tokenHash\":\"" + "A".repeat(64) + "\"}",
+                    "{\"tokenHash\":\"" + "a".repeat(65) + "\"}", "{\"tokenHash\":1}")) {
+                assertError(400, "bad_request", request(f.port, "POST", "/api/v1/device/revoke",
+                        auth(now), wrong.getBytes(StandardCharsets.UTF_8)));
+            }
+            byte[] sample = Files.readAllBytes(Path.of(
+                    System.getProperty("waypost.samples"), "device-revoke-request.json"));
+            assertEquals(204, request(f.port, "POST", "/api/v1/device/revoke",
+                    auth(now), sample).status());
+            assertEquals(200, f.get("/api/v1/status", old).status());
+        }
+    }
+
     private static final List<String[]> AUTHENTICATED = List.of(
             new String[] {"GET", "/api/v1/status"},
             new String[] {"GET", "/api/v1/events?limit=x"},
             new String[] {"GET", "/api/v1/stream?after=x"},
             new String[] {"POST", "/api/v1/chat"},
             new String[] {"POST", "/api/v1/msg"},
-            new String[] {"DELETE", "/api/v1/device"});
+            new String[] {"DELETE", "/api/v1/device"},
+            new String[] {"POST", "/api/v1/device/revoke"});
 
     @Test
     void theTokenIsCheckedBeforeTheContent() throws Exception {

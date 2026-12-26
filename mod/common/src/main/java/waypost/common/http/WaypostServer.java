@@ -37,6 +37,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import waypost.common.BlueMap;
@@ -80,6 +81,7 @@ public final class WaypostServer {
     private static final int MAX_LIMIT = 200;
     private static final int MAX_FOLLOWED = 50;
     private static final Set<String> LANGUAGES = Set.of("zh-Hant", "en");
+    private static final Pattern TOKEN_HASH = Pattern.compile("[0-9a-f]{64}");
     private static final String PAIRING = "pairing";
     private static final String MAP_COOKIE = "waypost_map";
     private static final String NO_DELAY = "sun.net.httpserver.nodelay";
@@ -417,6 +419,10 @@ public final class WaypostServer {
                     require(exchange, "DELETE");
                     deleteDevice(exchange);
                 }
+                case "/api/v1/device/revoke" -> {
+                    require(exchange, "POST");
+                    revokeDevice(exchange);
+                }
                 default -> {
                     // Not the path as given: a mistyped pairing page would put its link in the log.
                     route[0] = "an unknown path";
@@ -669,6 +675,18 @@ public final class WaypostServer {
         DeviceStore.Device device = authenticate(exchange);
         deadlines.get().disarm();
         devices.revoke(device.player(), device.id());
+        sendEmpty(exchange, 204);
+    }
+
+    /** For a phone that paired again and could not revoke its old token at the old address. */
+    private void revokeDevice(HttpExchange exchange) throws IOException, Refusal {
+        authenticate(exchange);
+        String hash = string(body(exchange), "tokenHash");
+        if (!TOKEN_HASH.matcher(hash).matches()) {
+            throw new Refusal(400, "bad_request");
+        }
+        deadlines.get().disarm();
+        devices.revokeToken(hash);
         sendEmpty(exchange, 204);
     }
 

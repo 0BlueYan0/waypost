@@ -178,7 +178,7 @@ enum MapHolder {
             // The demo draws its own page and remembers nothing.
             if let demo = DemoMap.model(for: timeline, store: store) { return demo }
             let page = MapSource.page(MapAddress(client.mapAddress))
-            let key = "map.last.\(timeline.server.id.uuidString.lowercased())"
+            let key = ServerStore.lastMapKey(timeline.server.id)
             let model = MapModel(
                 me: timeline.server.player, client: client,
                 online: { [weak timeline] in timeline?.online ?? [] }, web: page,

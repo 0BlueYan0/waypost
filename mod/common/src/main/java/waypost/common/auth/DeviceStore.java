@@ -205,6 +205,17 @@ public final class DeviceStore {
         return true;
     }
 
+    /**
+     * Removes the device with this token, whoever it belongs to. Only that device and the file of
+     * this store know the hash.
+     *
+     * @throws UncheckedIOException as {@link #revoke}
+     */
+    public synchronized boolean revokeToken(String tokenHash) {
+        Device device = state.devices().get(tokenHash);
+        return device != null && revoke(device.player(), device.id());
+    }
+
     /** Told about every device that is revoked, on the thread that revokes it. */
     public void onRevoke(Consumer<Device> listener) {
         revoked.add(listener);

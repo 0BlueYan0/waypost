@@ -88,7 +88,7 @@ enum SampleData {
         MapSource.page = { _ in SampleMapPage(page, loads: loads) }
         // Which map was looked at last outlives the app, and would carry over to the next screen.
         UserDefaults.standard.removeObject(
-            forKey: "map.last.\(server.paired.server.id.uuidString.lowercased())")
+            forKey: ServerStore.lastMapKey(server.paired.server.id))
         if arguments.contains("-paste-address") {
             store.notice?.paste("https://api.day.app/AbCdEf123456")
         }
