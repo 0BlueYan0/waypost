@@ -37,6 +37,11 @@ class BarkClientTest {
         "' HTTPS://api.day.app/AbCdEf123456/ ', https://api.day.app/AbCdEf123456",
         "https://api.day.app/AbCdEf123456/推送內容 範例, https://api.day.app/AbCdEf123456",
         "https://api.day.app/AbCdEf123456/Title/Body, https://api.day.app/AbCdEf123456",
+        "https://api.day.app/AbCdEf123456?sound=a, https://api.day.app/AbCdEf123456",
+        "https://api.day.app/AbCdEf123456#x, https://api.day.app/AbCdEf123456",
+        // The first example on the home page of Bark.
+        "https://api.day.app/AbCdEf123456/title/body?group=example&ttl=600, https://api.day.app/AbCdEf123456",
+        "https://bark.example:8443/a_b-C9/a?url=https://b.example/x, https://bark.example:8443/a_b-C9",
         "https://bark.example:8443/a_b-C9, https://bark.example:8443/a_b-C9",
         "https://[2606:4700::1111]/AbCdEf123456, https://[2606:4700::1111]/AbCdEf123456",
     })
@@ -49,8 +54,8 @@ class BarkClientTest {
         "", "api.day.app/AbCdEf123456", "http://api.day.app/AbCdEf123456",
         "https:///AbCdEf123456", "https://api.day.app", "https://api.day.app/",
         "https://api.day.app/short", "https://api.day.app/has space",
-        "https://user@api.day.app/AbCdEf123456", "https://api.day.app/AbCdEf123456?sound=a",
-        "https://api.day.app/AbCdEf123456#x", "https://api.day.app/AbCdEf123456/a?b=c",
+        "https://user@api.day.app/AbCdEf123456", "https://api.day.app?x=/AbCdEf123456",
+        "https://api.day.app#/AbCdEf123456", "https://api.day.app/?key=AbCdEf123456",
         "https://api.day.app:99999/AbCdEf123456", "https://bad_host!/AbCdEf123456",
         "https://bark.example/bark/AbCdEf123456",
         "https://api.day.app/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

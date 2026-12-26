@@ -46,7 +46,7 @@ public final class BlueMap implements Closeable {
     /** For a list that lacks a map which could not be read, so that it soon comes back. */
     private static final Duration PARTIAL_AGE = Duration.ofSeconds(5);
     private static final Duration PLAYERS_AGE = Duration.ofSeconds(1);
-    /** For all the files of one answer together. */
+    /** For all the files of one answer together. {@link #stillThere} takes as long again. */
     private static final Duration BUDGET = Duration.ofSeconds(3);
     private static final int MAX_FILE = 1024 * 1024;
     /** Enough for almost every file, so that the largest is not set aside for each of them. */

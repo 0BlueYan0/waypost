@@ -91,7 +91,8 @@ final class PushRules {
             case JOIN -> settings.follow() && follows(settings, who.uuid())
                     ? about(who, chinese ? "上線了" : "joined", event.type()) : null;
             case DEATH -> settings.death()
-                    ? about(who, chinese ? death(event) : event.text(), event.type()) : null;
+                    ? about(who, withoutName(chinese ? death(event) : event.text(), who.name()),
+                            event.type()) : null;
             case ADVANCEMENT -> settings.advancement() ? about(who, chinese
                     ? "達成成就：" + text.advancement(event.key(), event.text())
                     : "earned " + event.text(), event.type()) : null;
@@ -131,6 +132,20 @@ final class PushRules {
         }
         joins.put(followed, now);
         return true;
+    }
+
+    /** The title says the name already. A text of another form stays as it is. */
+    private static String withoutName(String text, String name) {
+        if (text == null || name.isEmpty() || !text.startsWith(name)) {
+            return text;
+        }
+        String rest = text.substring(name.length());
+        String action = rest.stripLeading();
+        // Without a space the name is only over between two Chinese words.
+        boolean ends = action.length() < rest.length() || !rest.isEmpty()
+                && Character.isIdeographic(name.codePointBefore(name.length()))
+                && Character.isIdeographic(rest.codePointAt(0));
+        return ends && !action.isEmpty() ? action : text;
     }
 
     private String death(Event event) {

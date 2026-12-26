@@ -50,9 +50,9 @@ public final class BarkClient implements Pusher.Transport {
     private static final int MAX_ANSWER = 4096;
     private static final int MAX_ADDRESS = 2048;
     private static final Duration TIMEOUT = Duration.ofSeconds(8);
-    /** What follows the key is the example text which Bark copies along. */
+    /** What follows the key is the example text and options which Bark copies along. */
     private static final Pattern ADDRESS = Pattern.compile(
-            "(?i:https)://([^/?#@]+)/([A-Za-z0-9_-]{6,64})(?:/[^?#]*)?");
+            "(?i:https)://([^/?#@]+)/([A-Za-z0-9_-]{6,64})(?:[/?#].*)?", Pattern.DOTALL);
     /** Closes the socket of a request that takes too long, which read timeouts alone do not. */
     private static final ScheduledThreadPoolExecutor ALARM = alarm();
 
