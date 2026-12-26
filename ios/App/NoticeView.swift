@@ -56,6 +56,13 @@ struct NoticeScreen: View {
             if confirmingOff { confirmation }
         }
         .task { await notice.load() }
+        .task {
+            // Counts the wait down. It only redraws when the second changes.
+            while !Task.isCancelled {
+                notice.refresh()
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
         .onDisappear { notice.leave() }
         .sheet(item: $picking) { opened in
             FollowPicker(
@@ -286,18 +293,26 @@ struct NoticeScreen: View {
     }
 
     private var testButton: some View {
-        PrimaryButton(waiting: notice.busy) {
+        PrimaryButton(waiting: notice.busy || notice.secondsLeft > 0) {
             Task { await notice.sendTest() }
         } label: {
             if notice.busy {
                 Spinner(size: 22)
                 Text("Sending")
+            } else if notice.secondsLeft > 0 {
+                countdown
             } else {
                 IconView(.bell, size: 22, weight: 2.2)
                 notice.problem == .testFailed ? Text("Send again") : Text("Send a test notification")
             }
         }
         .disabled(!notice.canTest)
+    }
+
+    /// The server takes no more tests for a while.
+    @ViewBuilder private var countdown: some View {
+        IconView(.activity, size: 22, weight: 2.2)
+        Text("Send in \(notice.secondsLeft) s").monospacedDigit()
     }
 
     @ViewBuilder private var sentContent: some View {
@@ -320,10 +335,14 @@ struct NoticeScreen: View {
         PrimaryButton(secondary: true) {
             Task { await notice.sendTest() }
         } label: {
-            IconView(.retry, size: 22, weight: 2.4)
-            Text("Send again")
+            if notice.secondsLeft > 0 {
+                countdown
+            } else {
+                IconView(.retry, size: 22, weight: 2.4)
+                Text("Send again")
+            }
         }
-        .disabled(notice.busy)
+        .disabled(!notice.canRepeatTest)
     }
 
     // MARK: Once it is on
@@ -433,20 +452,28 @@ struct NoticeScreen: View {
         card {
             VStack(spacing: 0) {
                 row(
-                    notice.busy ? "Sending" : notice.rowSent ? "Sent" : "Send another test",
+                    notice.busy
+                        ? "Sending"
+                        : notice.rowSent
+                            ? "Sent"
+                            : notice.secondsLeft > 0
+                                ? "Send in \(notice.secondsLeft) s" : "Send another test",
                     ink: notice.rowSent ? palette.live : palette.ink
                 ) {
                     if notice.busy {
                         Spinner(size: 24)
                     } else if notice.rowSent {
                         IconView(.check, size: 24, weight: 2.8)
+                    } else if notice.secondsLeft > 0 {
+                        IconView(.activity, size: 24, weight: 2.1)
                     } else {
                         IconView(.bell, size: 24, weight: 2.1)
                     }
                 } action: {
                     Task { await notice.sendTest() }
                 }
-                .disabled(notice.busy)
+                .monospacedDigit()
+                .disabled(!notice.canRepeatTest)
                 line
                 row("Change the address", ink: palette.ink) {
                     IconView(.link, size: 24, weight: 2.1)

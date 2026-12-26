@@ -19,8 +19,8 @@ import WaypostKit
 /// map at all.
 ///
 /// Notifications are on, with `-design`. `-push-off`, `-push-failed` and `-push-empty` (nobody is
-/// followed) change that, `-test-fails` and `-test-hangs` what becomes of a test, and
-/// `-paste-short` and `-paste-address` have an address pasted already.
+/// followed) change that, `-test-fails`, `-test-hangs` and `-test-limited` what
+/// becomes of a test, and `-paste-short` and `-paste-address` have an address pasted already.
 ///
 /// No sample ever asks mc-heads.net. With `-design`, Alex and Sam have heads and Kai has none.
 enum SampleData {
@@ -416,6 +416,8 @@ private struct SampleTransport: HTTPTransport {
         case ("POST", "test") where server.arguments.contains("-test-hangs"):
             try await Task.sleep(for: .seconds(3600))
             return HTTPReply(body: Data(), status: 204)
+        case ("POST", "test") where server.arguments.contains("-test-limited"):
+            return HTTPReply(body: Data(), status: 429, retryAfter: 60)
         case ("POST", _) where server.arguments.contains("-fails"):
             return HTTPReply(body: Data(), status: 500)
         case ("POST", "msg") where server.arguments.contains("-unknown"):

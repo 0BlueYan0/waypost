@@ -393,7 +393,7 @@ final class ScreenshotTests: XCTestCase {
         picture(noMap, "nomap")
     }
 
-    /// The twelve states of the notifications in the design.
+    /// The twelve states of the notifications in the design, and the wait after too many tests.
     @MainActor
     private func noticeScreens(_ suffix: String, _ extra: [String] = []) {
         let design = ["-sample", "-design", "-kai"] + extra
@@ -444,6 +444,16 @@ final class ScreenshotTests: XCTestCase {
         button(hangs, "送一則測試通知").tap()
         see(hangs, "正在送出")
         picture(hangs, "busy")
+
+        let limited = open(["-push-off", "-paste-address", "-test-limited"])
+        button(limited, "送一則測試通知").tap()
+        see(limited, "秒後可以傳送")
+        picture(limited, "wait")
+
+        let row = open(["-test-limited"])
+        button(row, "再送一次測試").tap()
+        see(row, "秒後可以傳送")
+        picture(row, "wait-on")
 
         let sent = open(["-push-off", "-paste-address"])
         button(sent, "送一則測試通知").tap()

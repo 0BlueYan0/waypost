@@ -102,7 +102,7 @@ final class NoticeTests: XCTestCase {
         XCTAssertEqual(model.page, .sent)
         XCTAssertTrue(server.requests("PUT", "push").isEmpty)
         let test = try body(server.requests("POST", "test").last)
-        XCTAssertEqual(test["url"] as? String, "\(typed)/这里改成你自己的推送内容")
+        XCTAssertEqual(test["url"] as? String, typed)
         XCTAssertEqual(test["language"] as? String, "zh-Hant")
 
         await model.arrived()
@@ -126,6 +126,103 @@ final class NoticeTests: XCTestCase {
         XCTAssertEqual(model.stepState(2), .current)
         model.address = typed
         XCTAssertNil(model.problem)
+    }
+
+    /// The button on the home page of Bark copies a whole command.
+    func testTheCommandBarkCopiesIsPastedAsItsAddress() async throws {
+        let server = FakeServer()
+        let model = await notice(server, answer: off())
+        let command = "curl -X GET '\(typed)/title/body?group=example&ttl=600'"
+        model.paste(command)
+        XCTAssertEqual(model.address, typed)
+        // Pasted with the keyboard it stays, and only the address is sent.
+        model.address = command
+        await model.sendTest()
+        XCTAssertEqual(model.page, .sent)
+        XCTAssertEqual(try body(server.requests("POST", "test").last)["url"] as? String, typed)
+        await model.arrived()
+        XCTAssertEqual(try body(server.requests("PUT", "push").last)["url"] as? String, typed)
+    }
+
+    func testATextWithoutAnAddressIsPastedAsItIs() async {
+        let model = await notice(FakeServer(), answer: off())
+        model.paste(" api.day.app\n")
+        XCTAssertEqual(model.address, "api.day.app")
+    }
+
+    // MARK: Too many tests
+
+    private func limited(_ server: FakeServer, answer: String, clock: TestClock) async -> NoticeModel {
+        server.reply("GET", "push", 200, answer)
+        server.reply("POST", "test", 429, #"{"error":"rate_limited"}"#, retryAfter: 40)
+        server.reply("PUT", "push", 204)
+        let model = NoticeModel(
+            client: APIClient(baseURL: Fixtures.base, token: "t", transport: server.transport { _ in }),
+            language: "en", now: { clock.now })
+        await model.load()
+        return model
+    }
+
+    func testTooManyTestsCountDown() async {
+        let server = FakeServer()
+        let clock = TestClock()
+        let model = await limited(server, answer: off(), clock: clock)
+        model.address = typed
+        await model.sendTest()
+        XCTAssertEqual(model.secondsLeft, 40)
+        XCTAssertNil(model.problem)
+        XCTAssertFalse(model.canTest)
+        XCTAssertFalse(model.busy)
+        // Neither leaving the page nor another address ends the wait.
+        model.leave()
+        model.address = "https://other.example/KeyOther"
+        clock.advance(39)
+        model.refresh()
+        XCTAssertEqual(model.secondsLeft, 1)
+        await model.sendTest()
+        XCTAssertEqual(server.requests("POST", "test").count, 1)
+        clock.advance(1)
+        model.refresh()
+        XCTAssertEqual(model.secondsLeft, 0)
+        XCTAssertTrue(model.canTest)
+        server.reply("POST", "test", 204)
+        await model.sendTest()
+        XCTAssertEqual(model.page, .sent)
+    }
+
+    func testTheLimitKeepsThePageOfTheTestBefore() async throws {
+        let server = FakeServer()
+        let model = await limited(server, answer: off(), clock: TestClock())
+        server.reply("POST", "test", 204)
+        model.address = typed
+        await model.sendTest()
+        server.reply("POST", "test", 429, retryAfter: 40)
+        await model.sendTest()
+        XCTAssertEqual(model.page, .sent)
+        XCTAssertEqual(model.secondsLeft, 40)
+        await model.arrived()
+        XCTAssertEqual(model.page, .on)
+        XCTAssertEqual(try body(server.requests("PUT", "push").last)["url"] as? String, typed)
+    }
+
+    func testTheRowOfAnotherTestCountsDownToo() async {
+        let server = FakeServer()
+        let model = await limited(server, answer: settings(), clock: TestClock())
+        await model.sendTest()
+        XCTAssertEqual(model.page, .on)
+        XCTAssertFalse(model.rowSent)
+        XCTAssertFalse(model.canRepeatTest)
+        XCTAssertNil(model.problem)
+    }
+
+    func testALimitThatDoesNotSayHowLongIsAFailure() async {
+        let server = FakeServer()
+        let model = await limited(server, answer: off(), clock: TestClock())
+        server.reply("POST", "test", 429)
+        model.address = typed
+        await model.sendTest()
+        XCTAssertEqual(model.problem, .testFailed)
+        XCTAssertTrue(model.canTest)
     }
 
     func testARefusedTestSaysSo() async {

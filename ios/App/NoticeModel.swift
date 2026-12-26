@@ -55,6 +55,8 @@ final class NoticeModel {
     private(set) var busy = false
     /// The row of another test says for a moment that it went out.
     private(set) var rowSent = false
+    /// Whole seconds until the server takes another test. `refresh` counts it down.
+    private(set) var secondsLeft = 0
     /// The field of the address.
     var address = "" {
         didSet { if address != oldValue { failure = nil } }
@@ -84,12 +86,21 @@ final class NoticeModel {
     private var waiting = 0
     private var changes = 0
 
+    /// The server limits the tests of a device, whatever page they are sent from.
+    private var pausedUntil: Date?
+
     private let client: APIClient
     private let language: String
+    private let now: () -> Date
 
-    init(client: APIClient, language: String = NoticeModel.language(Bundle.main.preferredLocalizations)) {
+    init(
+        client: APIClient,
+        language: String = NoticeModel.language(Bundle.main.preferredLocalizations),
+        now: @escaping () -> Date = { Date() }
+    ) {
         self.client = client
         self.language = language
+        self.now = now
     }
 
     /// The language of the notifications, from the one the app is shown in.
@@ -106,7 +117,18 @@ final class NoticeModel {
         }
     }
 
-    var canTest: Bool { !busy && !trimmed.isEmpty }
+    var canTest: Bool { canRepeatTest && !trimmed.isEmpty }
+
+    /// For a test of an address that is known already.
+    var canRepeatTest: Bool { !busy && secondsLeft == 0 }
+
+    /// Runs four times a second while the page is open.
+    func refresh() {
+        let left = pausedUntil.map { Outbox.seconds(until: $0, from: now()) } ?? 0
+        if left == 0 { pausedUntil = nil }
+        // Setting it redraws the screen, even to the same number.
+        if left != secondsLeft { secondsLeft = left }
+    }
 
     /// Whether the field has the red edge.
     var addressMarked: Bool {
@@ -196,32 +218,27 @@ final class NoticeModel {
 
     func paste(_ text: String?) {
         guard let text else { return }
-        address = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        address = BarkAddress.find(in: text) ?? text.trimmingCharacters(in: .whitespacesAndNewlines)
         step = 2
         failure = nil
     }
 
     private var trimmed: String { address.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    /// `nil` for what cannot be an address of Bark: it takes `https`, a host and a key. Bark
-    /// copies some with words behind the key, which the server cuts off.
-    private static func checked(_ address: String) -> String? {
-        let pattern = #"^[Hh][Tt][Tt][Pp][Ss]://[^/?#\s@]+/[^/?#\s]+"#
-        return address.range(of: pattern, options: .regularExpression) != nil ? address : nil
-    }
-
     /// Turns nothing on. From the page of notifications that are on, it tests the stored address.
     func sendTest() async {
-        guard !busy else { return }
+        refresh()
+        guard canRepeatTest else { return }
         let inline = page == .on
+        let before = page
         var target: String?
         if !inline {
-            guard let checked = Self.checked(trimmed) else {
+            guard let found = BarkAddress.find(in: address) else {
                 sent = false
                 failure = .badAddress
                 return
             }
-            target = checked
+            target = found
         }
         failure = nil
         rowSent = false
@@ -238,6 +255,14 @@ final class NoticeModel {
                 tested = target
                 sent = true
             }
+        } catch APIError.rateLimited(let seconds?) {
+            // Also after the page was left: the limit is there when it is opened again.
+            pausedUntil = now().addingTimeInterval(Double(seconds))
+            refresh()
+            guard asked == visit else { return }
+            busy = false
+            // The test before this one may still have arrived.
+            sent = before == .sent
         } catch {
             guard asked == visit else { return }
             busy = false
@@ -271,12 +296,12 @@ final class NoticeModel {
                 confirmed = wanted
             } catch {
                 await askAgain()
-                guard !unsure, state == .on, confirmed == wanted, Self.isStored(url, of: target) else {
+                guard !unsure, state == .on, confirmed == wanted, url == target else {
                     showConfirmed()
                     guard asked == visit else { return }
                     busy = false
                     failToSave(endsFlow: true) {
-                        $0.state == .on && $0.settings == wanted && Self.isStored($0.url, of: target)
+                        $0.state == .on && $0.settings == wanted && $0.url == target
                     }
                     return
                 }
@@ -289,13 +314,6 @@ final class NoticeModel {
     private func finish() {
         leave()
         step = 0
-    }
-
-    /// The server drops the words Bark copies behind the key.
-    private static func isStored(_ stored: String?, of typed: String) -> Bool {
-        guard var stored else { return false }
-        while stored.hasSuffix("/") { stored.removeLast() }
-        return typed == stored || typed.hasPrefix(stored + "/")
     }
 
     // MARK: Leaving
