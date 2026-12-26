@@ -4,11 +4,16 @@
 //                       Its Waypost data and player lists are deleted at every run.
 //   WAYPOST_E2E_JAVA    java of a Java 21
 //   WAYPOST_E2E_JAR     the mod, by default the one in mod/neoforge-1.21.1/build/libs
+//   WAYPOST_E2E_PORT    for the mod, by default 8765. Two servers need two to run at once
+//
+// With BlueMap in its mods folder the map is tested too. That needs `ip: "127.0.0.1"` in
+// config/bluemap/webserver.conf and rendered maps of the overworld and the nether, and no others.
 //
 // Build both mods first: ./gradlew build :neoforge-1.21.1:probeJar
 // The second is a probe that stands in for other mods. Run `npm install` in this folder once.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,7 +24,7 @@ const serverDir = required('WAYPOST_E2E_SERVER');
 const java = required('WAYPOST_E2E_JAVA');
 const jar = process.env.WAYPOST_E2E_JAR ?? builtJar('libs');
 const probeJar = builtJar('e2e');
-const HTTP_PORT = 8765;
+const HTTP_PORT = Number(process.env.WAYPOST_E2E_PORT ?? 8765);
 const API = `http://127.0.0.1:${HTTP_PORT}`;
 const PUBLIC = 'https://waypost.example';
 
@@ -75,6 +80,9 @@ const others = fs.existsSync(at('mods'))
   ? fs.readdirSync(at('mods')).filter((n) => n.endsWith('.jar') && !n.startsWith('waypost-e2e'))
   : [];
 if (others.length) console.log(`note: other mods are installed: ${others.join(', ')}`);
+
+const blueMap = others.some((n) => /^bluemap/i.test(n));
+if (!blueMap) console.log('note: BlueMap is not installed, so only its absence is tested');
 
 const argsFile = `libraries/net/neoforged/neoforge/21.1.172/${process.platform === 'win32' ? 'win' : 'unix'}_args.txt`;
 let server = null;
@@ -248,13 +256,19 @@ function installDatapack() {
   fs.writeFileSync(path.join(datapack, 'data', 'wp', 'predicate', 'coin.json'), JSON.stringify({ condition: 'minecraft:random_chance', chance: 0.5 }));
 }
 
+function blueMapUrl() {
+  const file = at('config', 'bluemap', 'webserver.conf');
+  const port = blueMap ? /^\s*port:\s*(\d+)/m.exec(fs.readFileSync(file, 'utf8'))?.[1] : null;
+  return `http://127.0.0.1:${port ?? 8100}`;
+}
+
 function prepare() {
   fs.rmSync(at('waypost'), { recursive: true, force: true });
   for (const list of ['ops.json', 'whitelist.json', 'banned-players.json', 'banned-ips.json']) {
     fs.writeFileSync(at(list), '[]\n');
   }
   fs.mkdirSync(at('config'), { recursive: true });
-  fs.writeFileSync(config, `public-url=${PUBLIC}\nbind=127.0.0.1\nport=${HTTP_PORT}\nretention-days=30\n`);
+  fs.writeFileSync(config, `public-url=${PUBLIC}\nbind=127.0.0.1\nport=${HTTP_PORT}\nretention-days=30\nbluemap-url=${blueMapUrl()}\n`);
   fs.mkdirSync(at('mods'), { recursive: true });
   fs.copyFileSync(jar, installed);
   fs.copyFileSync(probeJar, installedProbe);
@@ -581,20 +595,127 @@ async function main() {
   await stopServer();
 }
 
+async function map(token) {
+  if (!blueMap) {
+    const none = await call(token, 'GET', '/api/v1/map');
+    check('without BlueMap there is no map', none.status === 404 && none.body.error === 'no_map', none);
+    return;
+  }
+  // BlueMap starts its web server some time after the game is ready.
+  const found = await until(async () => {
+    const answer = await call(token, 'GET', '/api/v1/map');
+    return answer.status === 200 && answer.body.players.length === 2 && answer;
+  }, 'BlueMap to show both players', 60000);
+  check('the maps are listed', found.body.maps.map((m) => m.id).sort().join() === 'world,world_the_nether', found.body.maps);
+  const where = (body, name) => body.players.find((p) => p.name === name)?.map;
+  check('both players are on the overworld', where(found.body, 'BotA') === 'world' && where(found.body, 'BotB') === 'world', found.body.players);
+  // Something to stand on: the game kicks bots that hang in the air.
+  await console_('execute in minecraft:the_nether run forceload add 8 8');
+  await console_('execute in minecraft:the_nether run fill 7 100 7 9 102 9 minecraft:air');
+  await console_('execute in minecraft:the_nether run fill 7 99 7 9 99 9 minecraft:stone');
+  await console_('execute in minecraft:the_nether run tp BotB 8 100 8');
+  await console_('execute in minecraft:the_nether run forceload remove 8 8');
+  const moved = await until(async () => {
+    const { body } = await call(token, 'GET', '/api/v1/map');
+    return where(body, 'BotB') === 'world_the_nether' && body;
+  }, 'BotB to be on the map of the nether').catch(() => null);
+  check('a player in the nether is on its map, the other one is not', moved && where(moved, 'BotA') === 'world', moved);
+
+  const session = await call(token, 'POST', '/api/v1/map/session');
+  check('the app gets a cookie for the map', session.status === 200 && session.body.cookie.length === 43, session.status);
+  tokens.push(session.body.cookie);
+  const open = (route, cookie = session.body.cookie) => fetch(API + route, { headers: cookie ? { cookie: `waypost_map=${cookie}` } : {} });
+  check('the map needs the cookie', (await open('/map/', null)).status === 401 && (await open('/map/', 'x'.repeat(43))).status === 401);
+  check('the cookie opens nothing else', (await open('/api/v1/status')).status === 401);
+  const page = await open('/map/');
+  check('the page of BlueMap comes through', page.status === 200 && (await page.text()).includes('BlueMap'), page.status);
+  check('caches on the way may not keep it', /^private/.test(page.headers.get('cache-control') ?? ''), page.headers.get('cache-control'));
+  const tiles = at('bluemap', 'web', 'maps', 'world', 'tiles', '1');
+  const file = fs.readdirSync(tiles, { recursive: true }).find((n) => n.endsWith('.png'));
+  const tile = await open(`/map/maps/world/tiles/1/${file.replaceAll('\\', '/')}`);
+  const bytes = Buffer.from(await tile.arrayBuffer());
+  check('a tile comes through unchanged', tile.status === 200 && bytes.equals(fs.readFileSync(path.join(tiles, file))), [file, tile.status, bytes.length]);
+  // Not with fetch, which resolves the dots before it sends the path.
+  const outside = await new Promise((done, fail) => {
+    http.get({
+      host: '127.0.0.1', port: HTTP_PORT, path: '/map/%2e%2e/%2e%2e/server.properties', headers: { cookie: `waypost_map=${session.body.cookie}` },
+    }, async (response) => {
+      let body = '';
+      for await (const part of response) body += part;
+      done({ status: response.statusCode, path: response.req.path, body });
+    }).on('error', fail);
+  });
+  // The answer of the mod itself, so the path did not get to BlueMap.
+  check('nothing outside the map can be read', outside.status === 404 && outside.path.includes('%2e%2e') && outside.body === '{"error":"not_found"}', outside);
+}
+
+/** The mod does not connect to this machine, so nothing here can reach a notification service. */
+async function notifications(token, other) {
+  let connections = 0;
+  const bark = net.createServer((socket) => { connections++; socket.destroy(); });
+  await new Promise((done, fail) => bark.once('error', fail).listen(0, '127.0.0.1', done));
+  try {
+    const url = `https://127.0.0.1:${bark.address().port}/WaypostEndToEndKey`;
+    tokens.push('WaypostEndToEndKey');
+    const off = await call(token, 'GET', '/api/v1/push');
+    check('notifications start off', off.status === 200 && JSON.stringify(off.body) === '{"methods":["bark"],"state":"off"}', off);
+    const plain = await call(token, 'POST', '/api/v1/push/test', { method: 'bark', url: url.replace('https', 'http'), language: 'en' });
+    check('an address without https is refused', plain.status === 400 && plain.body.error === 'bad_url', plain);
+    const tested = await call(token, 'POST', '/api/v1/push/test', { method: 'bark', url, language: 'en' });
+    check('a test to an address inside the network fails', tested.status === 502 && tested.body.error === 'push_failed', tested);
+
+    const settings = { method: 'bark', url, language: 'zh-Hant', msg: true, mention: true, follow: false, death: false, advancement: false, followed: [] };
+    check('the settings are kept', (await call(token, 'PUT', '/api/v1/push', settings)).status === 204);
+    const on = await call(token, 'GET', '/api/v1/push');
+    check('the phone gets its settings back', on.body.state === 'on' && Object.entries(settings).every(([k, v]) => JSON.stringify(on.body[k]) === JSON.stringify(v)), on.body);
+    check('another phone does not', (await call(other, 'GET', '/api/v1/push')).body.state === 'off');
+
+    await leave('BotA');
+    await say('BotB', '/msg BotA push-secret');
+    // Longer than until the first time it tries again.
+    await sleep(7000);
+    check('the message is on the phone all the same', matching(await history(token), 'msg', (e) => e.text === 'push-secret').length === 1);
+    check('nothing connected to the address inside the network', connections === 0, connections);
+
+    check('notifications can be turned off', (await call(token, 'DELETE', '/api/v1/push')).status === 204
+      && (await call(token, 'GET', '/api/v1/push')).body.state === 'off');
+    check('the address of Bark is deleted', filesContaining(at('waypost'), 'WaypostEndToEndKey').length === 0, filesContaining(at('waypost'), 'WaypostEndToEndKey'));
+  } finally {
+    bark.close();
+  }
+}
+
+async function mapAndNotifications() {
+  console.log('-- the map and notifications');
+  prepare();
+  await startServer();
+  await join('BotA');
+  await join('BotB');
+  // An earlier run may have left a player in the nether.
+  await console_('execute in minecraft:overworld run spreadplayers 8 8 1 8 false BotA BotB');
+  const a = await pair('BotA');
+  const b = await pair('BotB');
+  await map(a);
+  await notifications(a, b);
+  await leave('BotB');
+  await stopServer();
+}
+
 try {
   prepare();
   await portTaken();
   await main();
+  await mapAndNotifications();
 
   // ---- what the server log may not contain ----
   const everything = allLogs + debugLogs;
   check('logs/debug.log was read', debugLogs.includes('Waypost listens on'));
   for (const link of links) check('the pairing link is not in the server log', !everything.includes(link.split('/pair/')[1]));
-  check('no token is in the server log', tokens.length === 3 && tokens.every((t) => !everything.includes(t)));
+  check('no token, cookie or address of Bark is in the server log', tokens.length === (blueMap ? 7 : 6) && tokens.every((t) => !everything.includes(t)));
   const leaked = ['app-secret', 'game-secret', 'tell-secret', 'w-secret', 'to-everyone-selector', 'offline-secret',
     'unpaired-secret-1', 'unpaired-secret-2', 'for-the-new-owner', 'random-secret-', 'sorted-secret-',
     'cancel-command-secret', 'chance-secret-', 'typed-secret', 'later-secret',
-    'quoted-secret-'].filter((t) => everything.includes(t));
+    'quoted-secret-', 'push-secret'].filter((t) => everything.includes(t));
   check('no private message is in the server log', leaked.length === 0, leaked);
   const errors = allLogs.split('\n').filter((l) => /\/(ERROR|WARN)\] \[Waypost\//.test(l) && !/Waypost is off|Cannot start Waypost|Cannot save that a device was removed/.test(l));
   check('no other Waypost errors or warnings are logged', errors.length === 0, errors.slice(0, 5));
