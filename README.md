@@ -12,6 +12,9 @@ Waypost is in development and has no release yet.
 
 - A timeline of joins, deaths, advancements and chat
 - Public chat and `/msg` between the phone and the game
+- The BlueMap of the server, with the players on it
+- Notifications through [Bark](https://bark.day.app) while the app is closed
+- A demo that works without a server
 - NeoForge 1.21.1 servers and iPhones with iOS 18 or later
 
 Forge 1.18.2, Forge 1.20.1, Fabric 1.20.1 and Android come later.
@@ -19,6 +22,26 @@ Forge 1.18.2, Forge 1.20.1, Fabric 1.20.1 and Android come later.
 ## Player heads
 
 The app downloads the heads of players from [MCHeads](https://mc-heads.net), a third-party website. The website sees the IP address of the phone and which skins are asked for. It does not get player names, UUIDs or the address of your server.
+
+## Map
+
+Install [BlueMap](https://bluemap.bluecolored.de) on the server and accept its download in `config/bluemap/core.conf`. Waypost finds it at `http://127.0.0.1:8100`. If BlueMap uses another port, set `bluemap-url` in `config/waypost.properties`.
+
+BlueMap has no login of its own. Set this in `config/bluemap/webserver.conf`, so that the map can only be opened through Waypost:
+
+```conf
+ip: "127.0.0.1"
+```
+
+Opening the map and zooming in once downloads about 10 to 13 MB.
+
+## Notifications
+
+[Bark](https://bark.day.app) is a free app that shows notifications sent to its own address. In Waypost, open the notifications with the bell in the room to the right of the living room, and follow the steps there.
+
+- Notifications are not end-to-end encrypted. Whoever runs the Bark server can read the whole text, including private messages. By default that is the public server `api.day.app`.
+- Bark downloads the head shown on a notification from MCHeads, which sees the IP address of the phone.
+- Your own Bark server works too. It needs an `https://` address on the public internet and cannot be in a subfolder: `https://bark.example.com/<key>` works, `https://example.com/bark/<key>` does not. The address must not lead to an IP address of the Minecraft server itself.
 
 ## Building
 
