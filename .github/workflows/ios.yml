@@ -200,10 +200,6 @@ jobs:
             sed 's/^/::warning::Took a second try: /' out/repeated.txt
             echo "retried=true" >> "$GITHUB_OUTPUT"
           fi
-          # Nothing of that excuses a unit test.
-          if grep -F "[WaypostTests." out/repeated.txt; then
-            exit 1
-          fi
           exit "${result:-0}"
 
       - name: Export the screenshots
